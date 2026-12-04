@@ -1,35 +1,4 @@
-/**
- * Pure-function checks mirrored from src/App.jsx (foldTrainingMax, prescriptionForWeek).
- * Run: node scripts/later-plan-six/pure-checks.mjs
- */
-
-const roundToNearest2_5 = (w) => Math.round(w / 2.5) * 2.5;
-const deriveTrainingMax = (true1RM, pct) =>
-  roundToNearest2_5(parseFloat(true1RM) * parseFloat(pct) / 100);
-
-const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts = {}) => {
-  const { recordHistory = true, historySource = 'manual' } = opts;
-  const existing = prevMap[exerciseName];
-  const prevHistory = existing?.history || [];
-  const newHistory = existing && recordHistory
-    ? [...prevHistory, {
-        true1RM: existing.true1RM,
-        trainingMax: existing.trainingMax,
-        date: existing.lastUpdated || today,
-        source: historySource
-      }]
-    : prevHistory;
-  return {
-    ...prevMap,
-    [exerciseName]: {
-      true1RM: parseFloat(true1RM),
-      trainingMaxPercent: parseFloat(pct),
-      trainingMax: deriveTrainingMax(true1RM, pct),
-      lastUpdated: today,
-      history: newHistory
-    }
-  };
-};
+import { foldTrainingMax, roundToNearest2_5, deriveTrainingMax } from '../../src/workoutPure.js';
 
 const prescriptionForWeek = (ex, week) => {
   if (!ex) return { sets: null, reps: null, pct: null, label: null };
@@ -65,10 +34,14 @@ const today = '2026-11-08';
 run('outcome-3 manual TM history source', () => {
   let map = { 'Bench Press': { true1RM: 200, trainingMax: 180, trainingMaxPercent: 90, lastUpdated: '2026-01-01', history: [] } };
   map = foldTrainingMax(map, 'Bench Press', 220, 90, today, { historySource: 'manual' });
-  assert(map['Bench Press'].history.length === 1, 'expected 1 history row');
-  assert(map['Bench Press'].history[0].source === 'manual', 'expected manual source');
-  assert(map['Bench Press'].history[0].trainingMax === 180, 'history should store prior TM');
-  return `history[0].source=manual, prior TM 180`;
+  const history = map['Bench Press'].history;
+  assert(history.length === 2, `expected prior plus the edit, got ${history.length}`);
+  assert(history[0].source === 'manual', 'expected manual source');
+  assert(history[0].trainingMax === 180, 'history should store prior TM');
+  assert(history[1].date === today, `edit date ${history[1].date}`);
+  assert(history[1].trainingMax === map['Bench Press'].trainingMax, 'edit row should be the saved TM');
+  assert(history[1].source === 'manual', 'edit source');
+  return `prior TM 180, edit ${history[1].trainingMax} on ${today}`;
 });
 
 run('outcome-3 cycle rollover skips TM history', () => {

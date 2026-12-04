@@ -364,16 +364,24 @@ async function checkOutcome3InBrowser() {
       const today = '2026-11-08';
       let map = { Bench: { true1RM: 200, trainingMax: 180, trainingMaxPercent: 90, lastUpdated: '2026-01-01', history: [] } };
       map = foldTrainingMax(map, 'Bench', 220, 90, today, { historySource: 'manual' });
-      const beforeLen = 1;
+      const afterManual = {
+        editDate: map.Bench.history[1]?.date,
+        editTM: map.Bench.history[1]?.trainingMax,
+        tm: map.Bench.trainingMax,
+      };
       map = foldTrainingMax(map, 'Bench', 240, 90, today, { recordHistory: false });
       return {
         manualSource: map.Bench.history[0]?.source,
+        editDate: afterManual.editDate,
+        editTM: afterManual.editTM,
+        manualTM: afterManual.tm,
         lenAfterCycleFold: map.Bench.history.length,
-        tm: map.Bench.trainingMax,
-        expectedLen: beforeLen,
       };
     });
-    const pass = pure.manualSource === 'manual' && pure.lenAfterCycleFold === 1;
+    const pass = pure.manualSource === 'manual'
+      && pure.editDate === '2026-11-08'
+      && pure.lenAfterCycleFold === 2
+      && pure.editTM === pure.manualTM;
     record(
       '3-browser-pure-fold',
       pass,
