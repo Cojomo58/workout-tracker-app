@@ -4,6 +4,14 @@ import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, R
 import Fuse from 'fuse.js';
 import { supabase } from './supabaseClient';
 import { findTemplateExercise, setsForNewWeek } from './prefillWeek.js';
+import {
+  roundToNearest2_5,
+  deriveTrainingMax,
+  foldTrainingMax,
+  exercisesForDayCard,
+  durationSecondsForLog,
+  sessionClockAction,
+} from './workoutPure.js';
 
 const DEFAULT_TM_PERCENT = 90;
 
@@ -178,40 +186,6 @@ const performedSets = (exercise) => {
   return sets.filter(s => !s.warmup && (!anyCompleted || s.completed));
 };
 
-// Weight rounding and training-max derivation. Module-level and pure so the cycle-rollover
-// builder can compute an entire TM map synchronously, outside a setState updater.
-const roundToNearest2_5 = (w) => Math.round(w / 2.5) * 2.5;
-
-const deriveTrainingMax = (true1RM, pct) =>
-  roundToNearest2_5(parseFloat(true1RM) * parseFloat(pct) / 100);
-
-// Fold one training max into a TM map and return a NEW map. `history` is append-only and holds
-// PREVIOUS values with optional `source` (`manual` | `auto` | `cycle`). Cycle rollovers skip history
-// — those belong in blockMetadata.trainingMaxSnapshot, not the dated TM log.
-const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts = {}) => {
-  const { recordHistory = true, historySource = 'manual' } = opts;
-  const existing = prevMap[exerciseName];
-  const prevHistory = existing?.history || [];
-  const newHistory = existing && recordHistory
-    ? [...prevHistory, {
-        true1RM: existing.true1RM,
-        trainingMax: existing.trainingMax,
-        date: existing.lastUpdated || today,
-        source: historySource
-      }]
-    : prevHistory;
-  return {
-    ...prevMap,
-    [exerciseName]: {
-      true1RM: parseFloat(true1RM),
-      trainingMaxPercent: parseFloat(pct),
-      trainingMax: deriveTrainingMax(true1RM, pct),
-      lastUpdated: today,
-      history: newHistory
-    }
-  };
-};
-
 // Sets/reps/% for a template exercise on a given week (weeklyProgression overrides base fields).
 const prescriptionForWeek = (ex, week) => {
   if (!ex) return { sets: null, reps: null, pct: null, label: null };
@@ -227,7 +201,10 @@ const prescriptionForWeek = (ex, week) => {
 
 // Verification-only exports for isolated regression runs (VITE_TEST_HOOKS=1).
 if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
-  window.__wtPure = { foldTrainingMax, prescriptionForWeek, roundToNearest2_5, deriveTrainingMax, setsForNewWeek, findTemplateExercise };
+  window.__wtPure = {
+    foldTrainingMax, prescriptionForWeek, roundToNearest2_5, deriveTrainingMax, setsForNewWeek, findTemplateExercise,
+    exercisesForDayCard, durationSecondsForLog, sessionClockAction,
+  };
 }
 
 // Standard cycle increment for an exercise that produced no new e1RM. Lower body moves in bigger
@@ -3064,7 +3041,12 @@ const WorkoutTracker = () => {
       date,
       exercises: exercisesToSave,
       prsHit: allPRs.length,
-      durationSeconds: Math.round(sessionElapsedMs / 1000)
+      durationSeconds: durationSecondsForLog(
+        sessionTimer,
+        logKey,
+        Date.now(),
+        workoutLogs[logKey]?.durationSeconds
+      )
     };
     const nextLogs = { ...workoutLogs, [logKey]: entry };
 
@@ -3190,9 +3172,15 @@ const WorkoutTracker = () => {
     const isAheadOfNextUp = week > nextUpSlot.week ||
       (week === nextUpSlot.week && ALL_DAYS.indexOf(day) > ALL_DAYS.indexOf(nextUpSlot.day));
 
-    const maybeStartSessionClock = (savedDurationSeconds) => {
-      if (isAheadOfNextUp) return;
-      startSessionFor(logKey, savedDurationSeconds);
+    const applySessionClock = (savedDurationSeconds, { hasSavedLog, draftHasCompletedSets }) => {
+      const action = sessionClockAction({
+        isAhead: isAheadOfNextUp,
+        hasSavedLog,
+        draftHasCompletedSets,
+      });
+      if (action === 'skip') return;
+      if (action === 'seed') startSessionFor(logKey, savedDurationSeconds ?? 0);
+      else startSessionFor(logKey);
     };
 
     if (!skipDraft) {
@@ -3209,7 +3197,10 @@ const WorkoutTracker = () => {
         setPrefilled(false);
         setDraftBanner({ savedAt: draft.savedAt });
         setDraftSavedAt(draft.savedAt);
-        if (draftHasCompletedSets) maybeStartSessionClock(workoutLogs[logKey]?.durationSeconds);
+        applySessionClock(workoutLogs[logKey]?.durationSeconds, {
+          hasSavedLog: !!workoutLogs[logKey],
+          draftHasCompletedSets,
+        });
         setView('log');
         return;
       }
@@ -3313,8 +3304,11 @@ const WorkoutTracker = () => {
         }) || []);
         setPrefilled(false);
       }
-      maybeStartSessionClock(undefined);
     }
+    applySessionClock(existingLog?.durationSeconds, {
+      hasSavedLog: !!existingLog,
+      draftHasCompletedSets: false,
+    });
     setView('log');
   };
 
@@ -3383,6 +3377,9 @@ const WorkoutTracker = () => {
     setExercises(newExercises);
 
     if (nowCompleting) {
+      if (currentLogKey && (!sessionTimer || sessionTimer.logKey !== currentLogKey)) {
+        startSessionFor(currentLogKey);
+      }
       const restSeconds = parseRestSeconds(exercise.templateRest) || restDuration;
       startRestTimer(exIdx, setIdx, exercise.name, restSeconds);
 
@@ -5009,18 +5006,12 @@ const WorkoutTracker = () => {
                           {workout?.name || <span className="italic text-gray-500">No workout planned</span>}
                         </p>
                         <p className="text-xs text-gray-500 mt-1">
-                          {workout?.exercises?.length > 0 ? (
-                            <span className="block space-y-0.5">
-                              {workout.exercises.map((ex, i) => {
-                                const rx = prescriptionForWeek(ex, currentWeek);
-                                return (
-                                  <span key={`${ex.name}-${i}`} className="block truncate" title={rx.label || undefined}>
-                                    {ex.name || 'Exercise'}{rx.label ? ` · ${rx.label}` : ''}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          ) : (
+                          {(() => {
+                            const savedExercises = log?.exercises?.length
+                              ? log.exercises
+                              : getPlan(currentBlock, currentWeek, day)?.exercises;
+                            const lines = exercisesForDayCard(workout?.exercises, savedExercises);
+                            if (lines.length === 0) return (
                             <button
                               onClick={(e) => { e.stopPropagation(); setView('template'); }}
                               className="text-emerald-400 hover:underline"
@@ -5028,7 +5019,20 @@ const WorkoutTracker = () => {
                             >
                               Set up in Template &rarr;
                             </button>
-                          )}
+                            );
+                            return (
+                            <span className="block space-y-0.5">
+                              {lines.map((line, i) => {
+                                const rx = line.templateExercise ? prescriptionForWeek(line.templateExercise, currentWeek) : null;
+                                return (
+                                  <span key={`${line.name}-${i}`} className="block truncate" title={rx?.label || undefined}>
+                                    {line.name}{rx?.label ? ` · ${rx.label}` : ''}
+                                  </span>
+                                );
+                              })}
+                            </span>
+                            );
+                          })()}
                         </p>
                       </div>
                       {log && (

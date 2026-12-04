@@ -1,8 +1,3 @@
-/**
- * Calendar names, session duration, and manual training-max history.
- * Run: node scripts/three-fixes/pure-checks.mjs
- */
-
 import {
   foldTrainingMax,
   deriveTrainingMax,
