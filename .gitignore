@@ -36,3 +36,7 @@ lerna-debug.log*
 
 # Claude Code local config
 .claude/
+
+# Written by scripts/later-plan-six/run.mjs. Local verify output, not source.
+scripts/later-plan-six/last-run.json
+npm-audit-report.txt

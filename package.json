@@ -9,7 +9,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "verify:later-plan-six": "node scripts/later-plan-six/run.mjs",
-    "verify:week-prefill": "node scripts/week-prefill/run.mjs"
+    "verify:week-prefill": "node scripts/week-prefill/run.mjs",
+    "check:later-plan-six": "node scripts/later-plan-six/pure-checks.mjs",
+    "check:three-fixes": "node scripts/three-fixes/pure-checks.mjs",
+    "check:three-fixes:e2e": "node scripts/three-fixes/e2e.mjs",
+    "check:week-prefill": "node scripts/week-prefill/pure-checks.mjs",
+    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.95.3",
