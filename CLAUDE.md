@@ -137,7 +137,7 @@ trainingMaxes = {
 - `readSyncPending()` / `markSyncPending(userId)` / `clearSyncPending(token)`: module-level helpers next to `readWeekMirror` for the `cloud-sync-pending` marker (see Unsynced-save marker v3.3)
 - `getAllExerciseHistory()`: Get all-time exercise history across all blocks
 - `getAllExerciseNames()`: Get unique exercise names for fuzzy search
-- `handleAuth()`: Email/password login or signup via Supabase
+- `handleAuth()`: Email/password sign-in via Supabase. Sign-up runs only when `VITE_ALLOW_SIGNUP` is the string `true`. Forgot password calls `resetPasswordForEmail`. The login form uses `name` plus `autocomplete="username"` / `autocomplete="current-password"` and `method="post"`, and submit reads the DOM fields so a password manager fill is what gets sent.
 - `handleLogout()`: Sign out, revert to guest mode
 - `saveToSupabase()`: Debounced (1s) cloud save of all data
 - `loadFromLocalStorage()`: Load all data from localStorage (seeds blockMetadata for existing users)
@@ -360,6 +360,7 @@ ALTER TABLE user_data ADD COLUMN IF NOT EXISTS training_maxes jsonb DEFAULT '{}'
 ## Environment Variables
 - `VITE_SUPABASE_URL`: Supabase project URL (optional -- app works without it)
 - `VITE_SUPABASE_ANON_KEY`: Supabase anon/public key (optional)
+- `VITE_ALLOW_SIGNUP`: set to the string `true` to show the sign-up form. Unset or any other value keeps sign-up closed. The GitHub Pages workflow does not set it, so the public site stays sign-in only.
 
 Set in `.env.local` for local dev. For GitHub Pages deployment, set as GitHub repository variables (Settings > Secrets and variables > Actions > Variables).
 

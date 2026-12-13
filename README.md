@@ -157,9 +157,11 @@ To sync your workout data across devices:
    ```
    VITE_SUPABASE_URL=https://your-project.supabase.co
    VITE_SUPABASE_ANON_KEY=your-anon-key
+   # VITE_ALLOW_SIGNUP=true
    ```
-5. Restart the dev server — a **Login** button will appear in the header
-6. Sign up or sign in with your email — your data syncs automatically
+5. Restart the dev server. A **Login** button appears in the header when Supabase is configured.
+6. Sign in with your email. Your data syncs automatically. **Forgot password?** emails you a reset link. After you open that link, the app asks for a new password.
+7. Sign-up stays hidden unless `.env.local` contains `VITE_ALLOW_SIGNUP=true` and you restart the dev server. Leave that variable unset for the GitHub Pages build so the public site cannot create accounts.
 
 Without Supabase configured, the app works exactly as before with localStorage only.
 
@@ -203,6 +205,7 @@ workout-tracker-app/
 |----------|----------|-------------|
 | `VITE_SUPABASE_URL` | No | Supabase project URL |
 | `VITE_SUPABASE_ANON_KEY` | No | Supabase anon/public API key |
+| `VITE_ALLOW_SIGNUP` | No | Set to `true` to show sign-up. Off when unset. |
 
 ## Scripts
 

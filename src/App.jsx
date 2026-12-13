@@ -199,11 +199,29 @@ const prescriptionForWeek = (ex, week) => {
   return { sets, reps, pct, label };
 };
 
+// Sign-up stays closed unless this build was given the exact string "true".
+// Unset, empty, and every other value keep the public site sign-in only.
+const isSignupAllowed = () => import.meta.env.VITE_ALLOW_SIGNUP === 'true';
+
+// Supabase appends this as redirect_to. It must be on the project's allow list.
+const passwordResetRedirectUrl = () => {
+  const base = import.meta.env.BASE_URL || '/';
+  return new URL(base, window.location.origin).href;
+};
+
+// Read the live DOM value. Password managers often set input.value and click
+// submit without a React onChange, so state alone can still be empty.
+const readFormField = (form, name, fallback = '') => {
+  const el = form?.elements?.namedItem?.(name);
+  if (el && typeof el.value === 'string') return el.value;
+  return fallback;
+};
+
 // Verification-only exports for isolated regression runs (VITE_TEST_HOOKS=1).
 if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
   window.__wtPure = {
     foldTrainingMax, prescriptionForWeek, roundToNearest2_5, deriveTrainingMax, setsForNewWeek, findTemplateExercise,
-    exercisesForDayCard, durationSecondsForLog, sessionClockAction,
+    exercisesForDayCard, durationSecondsForLog, sessionClockAction, isSignupAllowed,
   };
 }
 
@@ -329,12 +347,24 @@ function ModalHeader({ title, onClose }) {
   return (
     <div className="flex justify-between items-center mb-4">
       <h2 className="text-lg font-bold text-gray-100">{title}</h2>
-      <button onClick={onClose} className="text-gray-400 hover:text-gray-200">
+      <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-200">
         <X className="w-5 h-5" />
       </button>
     </div>
   );
 }
+
+function AuthFeedback({ error, notice }) {
+  return (
+    <>
+      {error && <p id="auth-error" role="alert" className="text-red-400 text-xs">{error}</p>}
+      {notice && <p id="auth-notice" role="status" className="text-emerald-400 text-xs">{notice}</p>}
+    </>
+  );
+}
+
+const AUTH_INPUT_CLASS = 'w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500';
+const AUTH_SUBMIT_CLASS = 'w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors';
 
 // A blank starting block — every new install (and every reset) begins here, not with any
 // specific person's programming. `template` keys must stay a subset of `ALL_DAYS` above.
@@ -683,6 +713,7 @@ const WorkoutTracker = () => {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
   // Manage exercises (rename / delete across all logs + PRs)
   const [exRenameTarget, setExRenameTarget] = useState(null); // name being renamed
   const [exRenameValue, setExRenameValue] = useState('');
@@ -982,14 +1013,28 @@ const WorkoutTracker = () => {
       return;
     }
 
+    const hash = window.location.hash || '';
+    if (hash.includes('type=recovery')) {
+      setAuthMode('recovery');
+      setShowAuthModal(true);
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
+      setAuthLoading(false);
+    }).catch(() => {
       setAuthLoading(false);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
+      (event, session) => {
         setUser(session?.user ?? null);
+        if (event === 'PASSWORD_RECOVERY') {
+          setAuthMode('recovery');
+          setShowAuthModal(true);
+          setAuthError('');
+          setAuthNotice('');
+        }
       }
     );
 
@@ -2279,10 +2324,30 @@ const WorkoutTracker = () => {
     reader.readAsText(file);
   };
 
-  // Auth handlers
+  const closeAuthModal = () => {
+    setShowAuthModal(false);
+    setAuthError('');
+    setAuthNotice('');
+    setAuthMode('login');
+  };
+
+  // Auth handlers. Sign-up is refused before any network call when the build
+  // flag is not exactly "true", even if the form was opened another way.
   const handleAuth = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAuthNotice('');
+
+    const form = e.currentTarget;
+    const email = readFormField(form, 'email', authEmail).trim();
+    const password = readFormField(form, 'password', authPassword);
+    setAuthEmail(email);
+    if (form.elements?.namedItem?.('password')) setAuthPassword(password);
+
+    if (authMode === 'signup' && !isSignupAllowed()) {
+      setAuthError('Sign up is not available.');
+      return;
+    }
 
     if (!supabase) {
       setAuthError('Cloud sync not configured');
@@ -2291,23 +2356,36 @@ const WorkoutTracker = () => {
 
     try {
       if (authMode === 'signup') {
-        const { error } = await supabase.auth.signUp({
-          email: authEmail,
-          password: authPassword
+        const { error } = await supabase.auth.signUp({ email, password });
+        if (error) throw error;
+        setShowAuthModal(false);
+        setAuthEmail('');
+        setAuthPassword('');
+        setAuthMode('login');
+      } else if (authMode === 'reset') {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: passwordResetRedirectUrl(),
         });
         if (error) throw error;
+        setAuthNotice('Check your email for a password reset link.');
+      } else if (authMode === 'recovery') {
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) throw error;
+        if ((window.location.hash || '').includes('type=recovery')) {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        setAuthPassword('');
+        setAuthMode('login');
+        setShowAuthModal(false);
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: authPassword
-        });
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        setShowAuthModal(false);
+        setAuthEmail('');
+        setAuthPassword('');
       }
-      setShowAuthModal(false);
-      setAuthEmail('');
-      setAuthPassword('');
     } catch (error) {
-      setAuthError(error.message);
+      setAuthError(error.message || 'Something went wrong.');
     }
   };
 
@@ -3324,6 +3402,13 @@ const WorkoutTracker = () => {
       getSessionTimer: () => sessionTimer,
       getExercises: () => exercises,
       readDrafts,
+      openAuth: (mode = 'login') => {
+        const next = mode === 'signup' || mode === 'reset' || mode === 'recovery' ? mode : 'login';
+        setAuthError('');
+        setAuthNotice('');
+        setAuthMode(next);
+        setShowAuthModal(true);
+      },
     };
   }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, mergeExercises, loadDayIntoLogView]);
 
@@ -6975,54 +7060,184 @@ const WorkoutTracker = () => {
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
           <div className="bg-gray-800 border border-gray-700 rounded-xl p-6 max-w-sm w-full">
             <ModalHeader
-              title={authMode === 'login' ? 'Sign In' : 'Create Account'}
-              onClose={() => { setShowAuthModal(false); setAuthError(''); }}
+              title={
+                authMode === 'signup' ? 'Create Account'
+                : authMode === 'reset' ? 'Reset Password'
+                : authMode === 'recovery' ? 'Set a New Password'
+                : 'Sign In'
+              }
+              onClose={closeAuthModal}
             />
             <p className="text-sm text-gray-400 mb-4">
-              Sign in to sync your workouts across devices.
+              {authMode === 'signup' && 'Create an account to sync your workouts across devices.'}
+              {authMode === 'reset' && 'Enter your email and we will send you a link to reset your password.'}
+              {authMode === 'recovery' && 'Choose a new password for this account.'}
+              {authMode === 'login' && 'Sign in to sync your workouts across devices.'}
             </p>
 
-            <form onSubmit={handleAuth} className="space-y-3">
-              <input
-                type="email"
-                placeholder="Email"
-                value={authEmail}
-                onChange={e => setAuthEmail(e.target.value)}
-                required
-                className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500"
-              />
-              <input
-                type="password"
-                placeholder="Password (min 6 chars)"
-                value={authPassword}
-                onChange={e => setAuthPassword(e.target.value)}
-                required
-                minLength={6}
-                className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500"
-              />
-              {authError && (
-                <p className="text-red-400 text-xs">{authError}</p>
-              )}
-              <button
-                type="submit"
-                className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors"
-              >
-                {authMode === 'login' ? 'Sign In' : 'Sign Up'}
-              </button>
-            </form>
-            <p className="text-center text-sm text-gray-400 mt-3">
-              {authMode === 'login' ? (
-                <>No account?{' '}
-                  <button onClick={() => { setAuthMode('signup'); setAuthError(''); }}
-                    className="text-blue-400 hover:underline">Sign up</button>
-                </>
-              ) : (
-                <>Have an account?{' '}
-                  <button onClick={() => { setAuthMode('login'); setAuthError(''); }}
-                    className="text-blue-400 hover:underline">Sign in</button>
-                </>
-              )}
-            </p>
+            {authMode === 'login' && (
+              <form id="auth-login-form" name="login" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <div>
+                  <label htmlFor="auth-email" className="block text-xs text-gray-400 mb-1">Email</label>
+                  <input
+                    id="auth-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={e => setAuthEmail(e.target.value)}
+                    required
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-password" className="block text-xs text-gray-400 mb-1">Password</label>
+                  <input
+                    id="auth-password"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Password (min 6 chars)"
+                    value={authPassword}
+                    onChange={e => setAuthPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <div className="text-right">
+                  <button
+                    type="button"
+                    onClick={() => { setAuthMode('reset'); setAuthError(''); setAuthNotice(''); }}
+                    className="text-sm text-blue-400 hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Sign In</button>
+              </form>
+            )}
+
+            {authMode === 'signup' && (
+              <form id="auth-signup-form" name="signup" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <div>
+                  <label htmlFor="auth-signup-email" className="block text-xs text-gray-400 mb-1">Email</label>
+                  <input
+                    id="auth-signup-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={e => setAuthEmail(e.target.value)}
+                    required
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-signup-password" className="block text-xs text-gray-400 mb-1">Password</label>
+                  <input
+                    id="auth-signup-password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Password (min 6 chars)"
+                    value={authPassword}
+                    onChange={e => setAuthPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    passwordrules="minlength: 6;"
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Sign Up</button>
+              </form>
+            )}
+
+            {authMode === 'reset' && (
+              <form id="auth-reset-form" name="reset-password" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <div>
+                  <label htmlFor="auth-reset-email" className="block text-xs text-gray-400 mb-1">Email</label>
+                  <input
+                    id="auth-reset-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={e => setAuthEmail(e.target.value)}
+                    required
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Send reset link</button>
+              </form>
+            )}
+
+            {authMode === 'recovery' && (
+              <form id="auth-recovery-form" name="new-password" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <input
+                  id="auth-recovery-username"
+                  name="username"
+                  type="email"
+                  autoComplete="username"
+                  value={user?.email || authEmail}
+                  readOnly
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  style={{ display: 'none' }}
+                />
+                <div>
+                  <label htmlFor="auth-recovery-password" className="block text-xs text-gray-400 mb-1">New password</label>
+                  <input
+                    id="auth-recovery-password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="New password (min 6 chars)"
+                    value={authPassword}
+                    onChange={e => setAuthPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    passwordrules="minlength: 6;"
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Update password</button>
+              </form>
+            )}
+
+            {(authMode !== 'login' || isSignupAllowed()) && (
+              <p className="text-center text-sm text-gray-400 mt-3">
+                {authMode === 'login' && isSignupAllowed() && (
+                  <>No account?{' '}
+                    <button type="button" onClick={() => { setAuthMode('signup'); setAuthError(''); setAuthNotice(''); }}
+                      className="text-blue-400 hover:underline">Sign up</button>
+                  </>
+                )}
+                {authMode === 'signup' && (
+                  <>Have an account?{' '}
+                    <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice(''); }}
+                      className="text-blue-400 hover:underline">Sign in</button>
+                  </>
+                )}
+                {(authMode === 'reset' || authMode === 'recovery') && (
+                  <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice(''); }}
+                    className="text-blue-400 hover:underline">Back to sign in</button>
+                )}
+              </p>
+            )}
           </div>
         </div>
       )}
