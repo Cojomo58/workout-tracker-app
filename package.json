@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "verify:later-plan-six": "node scripts/later-plan-six/run.mjs",
     "verify:week-prefill": "node scripts/week-prefill/run.mjs",
-    "verify:auth-form": "node scripts/auth-form/run.mjs"
+    "verify:auth-form": "node scripts/auth-form/run.mjs",
+    "verify:rls": "node scripts/verify-rls.mjs",
+    "verify:sync-status": "node scripts/sync-status/run.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.95.3",
