@@ -156,10 +156,6 @@ run('cycle rollover still skips the dated history', () => {
   return 'history length 1';
 });
 
-run('ci failure probe', () => {
-  assert(false, 'intentional broken assertion to prove CI fails');
-});
-
 const failed = results.filter(r => !r.pass);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 process.exit(failed.length === 0 ? 0 : 1);
