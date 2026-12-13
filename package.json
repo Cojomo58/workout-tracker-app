@@ -13,7 +13,12 @@
     "verify:backup-import": "node scripts/backup-import/run.mjs",
     "verify:auth-form": "node scripts/auth-form/run.mjs",
     "verify:rls": "node scripts/verify-rls.mjs",
-    "verify:sync-status": "node scripts/sync-status/run.mjs"
+    "verify:sync-status": "node scripts/sync-status/run.mjs",
+    "check:later-plan-six": "node scripts/later-plan-six/pure-checks.mjs",
+    "check:three-fixes": "node scripts/three-fixes/pure-checks.mjs",
+    "check:three-fixes:e2e": "node scripts/three-fixes/e2e.mjs",
+    "check:week-prefill": "node scripts/week-prefill/pure-checks.mjs",
+    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.95.3",
