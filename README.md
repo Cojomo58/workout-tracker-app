@@ -151,15 +151,16 @@ A comprehensive periodized workout tracking application built with React. Track 
 To sync your workout data across devices:
 
 1. Create a free account at [supabase.com](https://supabase.com)
-2. Create a new project and run the table setup SQL (see [CLAUDE.md](CLAUDE.md) for schema)
-3. Enable Email auth in Authentication > Providers
+2. Create a new project. The table, row level security policies, and `updated_at` trigger are in [`supabase/schema.sql`](supabase/schema.sql). Before you run that file, run the read-only catalog queries in its "Diff before you apply" comment and compare them with the file. A brand new project has an empty `public` schema, so the comparison is empty and the file is the setup. A project that already has `user_data` already has columns, policies, and an `updated_at` trigger: run the file only after that diff matches, or after you accept each difference. `CREATE TABLE IF NOT EXISTS` will not add a missing foreign key or change an existing column, and the policy and trigger blocks will not replace a wider policy or a trigger that already sets `updated_at`.
+3. Enable Email auth in Authentication > Providers. Leave email confirmation off if you want `npm run verify:rls` to sign up its two check users.
 4. Create a `.env.local` file in the project root:
    ```
    VITE_SUPABASE_URL=https://your-project.supabase.co
    VITE_SUPABASE_ANON_KEY=your-anon-key
    ```
-5. Restart the dev server — a **Login** button will appear in the header
-6. Sign up or sign in with your email — your data syncs automatically
+5. Restart the dev server. A **Login** button will appear in the header.
+6. Sign up or sign in with your email. Your data syncs automatically.
+7. Run `npm run verify:rls`. It uses only the anon key. It signs up two users and checks that user A reads 0 rows for user B and that user A's upsert of user B's id fails. Each run leaves those two auth users (email prefix `rls-verify-`) after it deletes their `user_data` rows. Remove the users in Authentication > Users. The auth API returns 405 for self-delete.
 
 Without Supabase configured, the app works exactly as before with localStorage only.
 
@@ -191,6 +192,8 @@ workout-tracker-app/
 │   ├── supabaseClient.js  # Supabase client singleton
 │   ├── main.jsx           # Application entry point
 │   └── index.css          # Tailwind import + @theme (custom colors/animations)
+├── supabase/schema.sql    # user_data DDL, row level security, updated_at trigger
+├── scripts/verify-rls.mjs # anon-key check: one user cannot read or upsert another's row
 ├── .env.local             # Supabase credentials (gitignored)
 ├── index.html             # HTML template
 ├── package.json           # Dependencies and scripts
@@ -209,6 +212,7 @@ workout-tracker-app/
 - `npm run dev` - Start development server
 - `npm run build` - Build for production
 - `npm run preview` - Preview production build
+- `npm run verify:rls` - Check row level security with the anon key (see Cloud Sync)
 
 ## License
 
