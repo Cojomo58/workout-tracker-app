@@ -22,6 +22,8 @@ workout-tracker-app/
 │   ├── supabaseClient.js  # Supabase client singleton
 │   ├── main.jsx           # React entry point
 │   └── index.css          # @import "tailwindcss" + @theme block (custom colors/animations)
+├── supabase/schema.sql    # user_data DDL, row level security, updated_at trigger
+├── scripts/verify-rls.mjs # anon-key check: one user cannot read or upsert another's row
 ├── .env.local             # Supabase credentials (gitignored)
 ├── index.html             # HTML template
 ├── package.json           # Dependencies
@@ -138,7 +140,7 @@ trainingMaxes = {
 - `readSyncPending()` / `markSyncPending(userId)` / `clearSyncPending(token)`: module-level helpers next to `readWeekMirror` for the `cloud-sync-pending` marker (see Unsynced-save marker v3.3)
 - `getAllExerciseHistory()`: Get all-time exercise history across all blocks
 - `getAllExerciseNames()`: Get unique exercise names for fuzzy search
-- `handleAuth()`: Email/password login or signup via Supabase
+- `handleAuth()`: Email/password sign-in via Supabase. Sign-up runs only when `VITE_ALLOW_SIGNUP` is the string `true`. Forgot password calls `resetPasswordForEmail`. The login form uses `name` plus `autocomplete="username"` / `autocomplete="current-password"` and `method="post"`, and submit reads the DOM fields so a password manager fill is what gets sent.
 - `handleLogout()`: Sign out, revert to guest mode
 - `saveToSupabase()`: Debounced (1s) cloud save of all data
 - `loadFromLocalStorage()`: Load all data from localStorage (seeds blockMetadata for existing users)
@@ -340,36 +342,42 @@ Logged in:   React State ←→ localStorage (cache) + Supabase (cloud, debounce
 - `cloud-sync-pending`: `"<userId>|<timestamp>"` while a logged-in save hasn't been confirmed by Supabase; makes the next load prefer localStorage over the cloud row. Removed on successful upsert and on logout.
 
 ### Supabase `user_data` Table (when logged in)
-| Column | Type | Purpose |
-|--------|------|---------|
-| id | UUID (FK to auth.users) | User identity |
-| workout_logs | JSONB | All workout sessions (all blocks) |
-| blocks | JSONB | Training template (shared) |
-| personal_records | JSONB | PR tracking (global) |
-| current_block | INTEGER | Active block number |
-| block_metadata | JSONB | Named cycle info `{ blockNum: { name, startDate, currentWeek, trainingMaxSnapshot, plans } }` |
-| training_maxes | JSONB | Training max weights (global, not block-specific) |
-| updated_at | TIMESTAMPTZ | Auto-updated timestamp |
+One row per auth user. The source of truth is `supabase/schema.sql` (table, row level security, and the `updated_at` trigger).
 
-**Supabase migrations required:**
-```sql
-ALTER TABLE user_data ADD COLUMN IF NOT EXISTS current_block integer DEFAULT 1;
-ALTER TABLE user_data ADD COLUMN IF NOT EXISTS block_metadata jsonb DEFAULT '{}'::jsonb;
-ALTER TABLE user_data ADD COLUMN IF NOT EXISTS training_maxes jsonb DEFAULT '{}'::jsonb;
-```
+Live column shape, read back on 2026-12-13 by inserting `{ id }` with the anon key and a signed-in user:
+
+| Column | Type | Null | Default | Purpose |
+|--------|------|------|---------|---------|
+| id | uuid primary key | no | | Auth user id. `schema.sql` also declares `references auth.users (id) on delete cascade`. That foreign key is not visible with the anon key. Compare `pg_constraint` before applying. |
+| workout_logs | jsonb | yes | `{}` | All workout sessions (all blocks) |
+| weekly_metrics | jsonb | yes | `{}` | Legacy body-weight stats. The app no longer reads or writes this column. It is still on the live table. |
+| blocks | jsonb | yes | `[]` | Training template (shared) |
+| personal_records | jsonb | yes | `{}` | PR tracking (global) |
+| updated_at | timestamptz | yes | `now()` | Omitted on insert, stores `now()`. An update stores `now()` even when the write sends null or another timestamp. |
+| current_block | integer | yes | `1` | Active block number |
+| block_metadata | jsonb | yes | `{}` | Named cycle info `{ blockNum: { name, startDate, currentWeek, trainingMaxSnapshot, plans } }` |
+| training_maxes | jsonb | no | `{}` | Training max weights (global, not block-specific) |
+
+Row level security is enabled. A signed-in user can read and upsert only the row whose `id` is `auth.uid()`. With the anon key and no user session, selects return 0 rows and writes fail with SQLSTATE 42501. `scripts/verify-rls.mjs` signs up two users with that anon key and checks both sides: user A reads 0 rows for user B, and user A's upsert of user B's id fails.
+
+`training_maxes` is `NOT NULL` on the live table. The other JSON columns and `updated_at` and `current_block` accept null. `ADD COLUMN IF NOT EXISTS` in `schema.sql` does not change nullability of a column that already exists.
+
+**Diff before you apply.** Do not paste `supabase/schema.sql` into the live SQL editor until you have compared it with the catalog. The file's header has the read-only queries (`information_schema.columns`, `pg_constraint`, `pg_policy`, `pg_trigger`, `role_table_grants`) and how to read them. `CREATE TABLE IF NOT EXISTS` will not add a missing foreign key or change an existing column. The policy and trigger blocks skip themselves when a policy for that command, or a trigger whose definition mentions `updated_at`, is already there. They will not drop a policy wider than `auth.uid() = id`. If the catalog matches the table above and those policies and the trigger are already in place, running the file adds nothing. Confirm that with the queries.
 
 ## Environment Variables
 - `VITE_SUPABASE_URL`: Supabase project URL (optional -- app works without it)
 - `VITE_SUPABASE_ANON_KEY`: Supabase anon/public key (optional)
+- `VITE_ALLOW_SIGNUP`: set to the string `true` to show the sign-up form. Unset or any other value keeps sign-up closed. The GitHub Pages workflow does not set it, so the public site stays sign-in only.
 
 Set in `.env.local` for local dev. For GitHub Pages deployment, set as GitHub repository variables (Settings > Secrets and variables > Actions > Variables).
 
 ## Development Commands
 ```bash
-npm install     # Install dependencies
-npm run dev     # Start dev server (localhost:5173)
-npm run build   # Production build
-npm run preview # Preview production build
+npm install       # Install dependencies
+npm run dev       # Start dev server (localhost:5173)
+npm run build     # Production build
+npm run preview   # Preview production build
+npm run verify:rls # Anon-key RLS check (needs VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY)
 ```
 
 ## Deployment

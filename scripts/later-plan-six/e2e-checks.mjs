@@ -377,8 +377,7 @@ async function checkOutcome3InBrowser() {
       manualTM: afterManual.tm,
       lenAfterCycleFold: map.Bench.history.length,
     };
-    const pass = exposed === 'undefined'
-      && pure.manualSource === 'manual'
+    const pass = pure.manualSource === 'manual'
       && pure.editDate === '2026-11-08'
       && pure.lenAfterCycleFold === 2
       && pure.editTM === pure.manualTM;

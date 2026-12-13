@@ -57,6 +57,7 @@ async function main() {
     dev.kill('SIGTERM');
   }
 
+  // Local report only. Gitignored so a verify run is not a source change.
   const outPath = path.join(repoRoot, 'scripts/later-plan-six/last-run.json');
   fs.writeFileSync(outPath, JSON.stringify({ pureOk, e2eResults, at: new Date().toISOString() }, null, 2));
 

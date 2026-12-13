@@ -3,6 +3,7 @@ import { Plus, Minus, ChevronLeft, ChevronRight, ChevronDown, ArrowUp, ArrowDown
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import Fuse from 'fuse.js';
 import { supabase } from './supabaseClient';
+import { isOfflineSyncError, syncChipStatus, syncMarkerFor } from './syncStatus.js';
 import { findTemplateExercise, setsForNewWeek } from './prefillWeek.js';
 import {
   roundToNearest2_5,
@@ -20,6 +21,12 @@ import {
   exerciseSimilarity,
   findSimilarExercise,
 } from './workoutPure.js';
+import {
+  PRE_IMPORT_BACKUP_KEY,
+  buildExportPayload,
+  currentWeekFromBackup,
+  validateBackup,
+} from './backupImport.js';
 
 // All days the Calendar/Template can show, and their display labels.
 const ALL_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
@@ -109,6 +116,69 @@ const clearSyncPending = (token) => {
   } catch { /* ignore */ }
 };
 
+// Header chip copy. The visible label is the status word; the title is the longer explanation.
+const SYNC_CHIP = {
+  guest: {
+    label: 'Guest',
+    title: 'Not signed in. Workouts stay on this device.',
+    className: 'bg-gray-800 text-gray-300 border-gray-600',
+  },
+  synced: {
+    label: 'Synced',
+    title: 'Cloud copy is up to date.',
+    className: 'bg-emerald-950/80 text-emerald-300 border-emerald-800',
+  },
+  pending: {
+    label: 'Pending',
+    title: 'Saved on this device. Waiting to sync.',
+    className: 'bg-amber-950/80 text-amber-200 border-amber-700',
+  },
+  error: {
+    label: 'Error',
+    title: 'Cloud save failed. Your workouts are still on this device. Tap to try again.',
+    className: 'bg-red-950/80 text-red-300 border-red-800',
+  },
+  'signed-out': {
+    label: 'Signed out',
+    title: 'Session ended. Sign in to sync again.',
+    className: 'bg-amber-950/80 text-amber-100 border-amber-600',
+  },
+};
+
+function SyncStatusChip({ status, detail, onRetry }) {
+  const chip = SYNC_CHIP[status] || SYNC_CHIP.guest;
+  const title = status === 'error' && detail ? `${chip.title} ${detail}` : chip.title;
+  const className = `shrink-0 text-xs font-medium px-2 py-0.5 rounded-full border ${chip.className}`;
+  if (status === 'error') {
+    return (
+      <button
+        type="button"
+        data-sync-status={status}
+        onClick={onRetry}
+        role="status"
+        aria-live="polite"
+        aria-label={`Sync status: ${chip.label}`}
+        title={title}
+        className={className}
+      >
+        {chip.label}
+      </button>
+    );
+  }
+  return (
+    <span
+      data-sync-status={status}
+      role="status"
+      aria-live="polite"
+      aria-label={`Sync status: ${chip.label}`}
+      title={title}
+      className={className}
+    >
+      {chip.label}
+    </span>
+  );
+}
+
 // Which week to open on. getNextUpSlot alone returns week 1 for any block with no logs yet,
 // which is how a cycle that hadn't been saved to in a while kept reopening on Week 1 — so with
 // no logs, the stored week wins whenever it's ahead of what the logs imply. But once the block
@@ -124,6 +194,33 @@ const resolveStartWeek = (blockNum, logs, template, storedWeek, blockWeeks) => {
   const cap = Math.max(1, parseInt(blockWeeks, 10) || 4, next);
   return Math.min(Math.max(1, week), cap);
 };
+
+// Sign-up stays closed unless this build was given the exact string "true".
+// Unset, empty, and every other value keep the public site sign-in only.
+const isSignupAllowed = () => import.meta.env.VITE_ALLOW_SIGNUP === 'true';
+
+// Supabase appends this as redirect_to. It must be on the project's allow list.
+const passwordResetRedirectUrl = () => {
+  const base = import.meta.env.BASE_URL || '/';
+  return new URL(base, window.location.origin).href;
+};
+
+// Read the live DOM value. Password managers often set input.value and click
+// submit without a React onChange, so state alone can still be empty.
+const readFormField = (form, name, fallback = '') => {
+  const el = form?.elements?.namedItem?.(name);
+  if (el && typeof el.value === 'string') return el.value;
+  return fallback;
+};
+
+// Verification-only exports for isolated regression runs (VITE_TEST_HOOKS=1).
+if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
+  window.__wtPure = {
+    foldTrainingMax, prescriptionForWeek, roundToNearest2_5, deriveTrainingMax, setsForNewWeek, findTemplateExercise,
+    exercisesForDayCard, durationSecondsForLog, sessionClockAction, isSignupAllowed,
+    validateBackup, buildExportPayload, currentWeekFromBackup,
+  };
+}
 
 // The TM values a cycle is run at, stored on blockMetadata so past cycles keep their own numbers.
 // `history` is deliberately dropped: a snapshot is a point-in-time record, not a log.
@@ -150,12 +247,24 @@ function ModalHeader({ title, onClose }) {
   return (
     <div className="flex justify-between items-center mb-4">
       <h2 className="text-lg font-bold text-gray-100">{title}</h2>
-      <button onClick={onClose} className="text-gray-400 hover:text-gray-200">
+      <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-200">
         <X className="w-5 h-5" />
       </button>
     </div>
   );
 }
+
+function AuthFeedback({ error, notice }) {
+  return (
+    <>
+      {error && <p id="auth-error" role="alert" className="text-red-400 text-xs">{error}</p>}
+      {notice && <p id="auth-notice" role="status" className="text-emerald-400 text-xs">{notice}</p>}
+    </>
+  );
+}
+
+const AUTH_INPUT_CLASS = 'w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500';
+const AUTH_SUBMIT_CLASS = 'w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors';
 
 // A blank starting block — every new install (and every reset) begins here, not with any
 // specific person's programming. `template` keys must stay a subset of `ALL_DAYS` above.
@@ -414,6 +523,23 @@ function RestTimerBar({ remainingMs, remainingSeconds, running, label, muted, mi
   );
 }
 
+function downloadJsonFile(jsonString, filename) {
+  try {
+    const blob = new Blob([jsonString], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const WorkoutTracker = () => {
   const [view, setView] = useState('calendar');
   const [currentBlock, setCurrentBlock] = useState(1);
@@ -437,6 +563,9 @@ const WorkoutTracker = () => {
   const [draftBanner, setDraftBanner] = useState(null); // { savedAt } when a restored draft is showing
   const [planBanner, setPlanBanner] = useState(null); // { savedAt } when a loaded plan (not a draft or log) is showing
   const [saveNotice, setSaveNotice] = useState(null); // { kind: 'success' | 'error', message }
+  const [importReview, setImportReview] = useState(null); // { counts, data, fileName, onSuccess } pending confirm
+  const [importNotice, setImportNotice] = useState(null); // { kind: 'success' | 'error', message }
+  const importBusyRef = useRef(false);
   const [draftsVersion, setDraftsVersion] = useState(0); // bumped on every draft write so the calendar banner can react
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [footerTick, setFooterTick] = useState(0); // forces the "N min ago" footer text to refresh
@@ -504,6 +633,15 @@ const WorkoutTracker = () => {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
+  // Cloud chip. phase is idle until the first upsert settles, then synced, pending, or error.
+  const [cloudSync, setCloudSync] = useState({ phase: 'idle', detail: '' });
+  const cloudSyncRef = useRef(cloudSync);
+  cloudSyncRef.current = cloudSync;
+  // SIGNED_OUT (logout, expired session, or signed out elsewhere). The chip stays
+  // "Signed out" until the next sign-in. The banner can be dismissed on its own.
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const [signedOutBanner, setSignedOutBanner] = useState(false);
   // Manage exercises (rename / delete across all logs + PRs)
   const [exRenameTarget, setExRenameTarget] = useState(null); // name being renamed
   const [exRenameValue, setExRenameValue] = useState('');
@@ -803,14 +941,39 @@ const WorkoutTracker = () => {
       return;
     }
 
+    const hash = window.location.hash || '';
+    if (hash.includes('type=recovery')) {
+      setAuthMode('recovery');
+      setShowAuthModal(true);
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
+      setAuthLoading(false);
+    }).catch(() => {
       setAuthLoading(false);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
+      (event, session) => {
         setUser(session?.user ?? null);
+        if (event === 'PASSWORD_RECOVERY') {
+          setAuthMode('recovery');
+          setShowAuthModal(true);
+          setAuthError('');
+          setAuthNotice('');
+        }
+        // The session ending used to update `user` and stop. Surface it: the header
+        // chip switches to Signed out, and a banner explains that cloud sync is off.
+        // SIGNED_IN also fires when a stored session is recovered on load, so this
+        // does not clear the chip. The next upsert sets Synced or Error on its own.
+        if (event === 'SIGNED_OUT') {
+          setSessionEnded(true);
+          setSignedOutBanner(true);
+        } else if (session?.user) {
+          setSessionEnded(false);
+          setSignedOutBanner(false);
+        }
       }
     );
 
@@ -1091,9 +1254,12 @@ const WorkoutTracker = () => {
     } catch { /* quota — the metadata copy is the source of truth anyway */ }
   }, [currentBlock, currentWeek, dataLoaded]);
 
-  // Debounced save to Supabase
+  // Debounced save to Supabase. A failed fetch while a save is waiting stays Pending
+  // (the chip retries on reconnect). An API rejection, code and all, is Error.
   const upsertToSupabase = useCallback(async () => {
-    if (!user || !supabase) return;
+    // dataLoaded guards the empty initial state. A reconnect poll must not upload
+    // that blank state over a save that is still being read from storage.
+    if (!user || !supabase || !dataLoaded) return;
     const pendingToken = readSyncPending(); // captured before the request so a later save isn't cleared by it
     try {
       const { error } = await supabase
@@ -1110,10 +1276,22 @@ const WorkoutTracker = () => {
 
       if (error) throw error;
       clearSyncPending(pendingToken);
+      if (syncMarkerFor(user.id, readSyncPending())) setCloudSync({ phase: 'pending', detail: '' });
+      else setCloudSync({ phase: 'synced', detail: '' });
     } catch (error) {
       console.error('Error saving to Supabase:', error);
+      const offline = isOfflineSyncError(error, typeof navigator === 'undefined' ? true : navigator.onLine);
+      const waiting = syncMarkerFor(user.id, pendingToken)
+        || syncMarkerFor(user.id, readSyncPending())
+        || cloudSyncRef.current.phase === 'pending';
+      if (offline && waiting) {
+        setCloudSync({ phase: 'pending', detail: '' });
+      } else if (!offline) {
+        const detail = String(error?.message || 'Cloud save failed').slice(0, 180);
+        setCloudSync({ phase: 'error', detail });
+      }
     }
-  }, [user, workoutLogs, blocks, personalRecords, currentBlock, blockMetadata, trainingMaxes]);
+  }, [user, dataLoaded, workoutLogs, blocks, personalRecords, currentBlock, blockMetadata, trainingMaxes]);
 
   const saveToSupabase = useCallback(() => {
     if (!user || !supabase || !dataLoaded) return;
@@ -1156,6 +1334,34 @@ const WorkoutTracker = () => {
       window.removeEventListener('pagehide', flushPendingSave);
     };
   }, [upsertToSupabase]);
+
+  // A save that landed locally but not in the cloud should read Pending as soon as
+  // the account is known, before the debounced upsert returns.
+  React.useEffect(() => {
+    if (!user) return;
+    if (syncMarkerFor(user.id, readSyncPending())) {
+      setCloudSync(prev => (prev.phase === 'error' ? prev : { phase: 'pending', detail: '' }));
+    }
+  }, [user]);
+
+  // Reconnect: the online event retries a Pending save. A short poll covers browsers
+  // that never fire that event. An Error (the server rejected the row) is not retried
+  // from here; the chip itself is the retry control.
+  React.useEffect(() => {
+    if (!user || !supabase) return undefined;
+    const retryIfWaiting = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (cloudSyncRef.current.phase === 'error') return;
+      const waiting = cloudSyncRef.current.phase === 'pending' || syncMarkerFor(user.id, readSyncPending());
+      if (waiting) upsertToSupabase();
+    };
+    window.addEventListener('online', retryIfWaiting);
+    const timer = setInterval(retryIfWaiting, 2000);
+    return () => {
+      window.removeEventListener('online', retryIfWaiting);
+      clearInterval(timer);
+    };
+  }, [user, supabase, upsertToSupabase]);
 
   // Rest timer tick — re-renders every second while running so the countdown display (computed
   // from endsAt/Date.now() at render time, not decremented here) stays live. Also fires the
@@ -1358,6 +1564,12 @@ const WorkoutTracker = () => {
     const t = setTimeout(() => setSaveNotice(null), 4000);
     return () => clearTimeout(t);
   }, [saveNotice]);
+
+  React.useEffect(() => {
+    if (importNotice?.kind !== 'success') return;
+    const t = setTimeout(() => setImportNotice(null), 8000);
+    return () => clearTimeout(t);
+  }, [importNotice]);
 
   // Drafts that were never committed — the sessions a user would call "lost". Keyed off
   // draftsVersion because localStorage isn't reactive.
@@ -2028,82 +2240,140 @@ const WorkoutTracker = () => {
   };
 
 
+  // Version 2.1. trainingMaxes are included so a restore keeps % of TM auto-fill.
+  const currentExportPayload = (exportDate) => buildExportPayload({
+    workoutLogs,
+    blocks,
+    personalRecords,
+    currentBlock,
+    blockMetadata,
+    trainingMaxes,
+  }, exportDate);
+
   const exportData = () => {
-    const data = {
-      workoutLogs,
-      blocks,
-      personalRecords,
-      currentBlock,
-      blockMetadata,
-      // importData already restores trainingMaxes, but export never wrote them — so a restore
-      // silently lost every training max, and with it every % of TM auto-fill in the template.
-      trainingMaxes,
-      exportDate: new Date().toISOString(),
-      version: '2.1'
-    };
-    
-    const jsonString = JSON.stringify(data, null, 2);
-    
+    const jsonString = JSON.stringify(currentExportPayload(new Date().toISOString()), null, 2);
+    const downloaded = downloadJsonFile(jsonString, `workout-tracker-backup-${todayLocalISO()}.json`);
+    if (downloaded) return;
+    navigator.clipboard.writeText(jsonString).then(() => {
+      setImportNotice({ kind: 'success', message: 'Download failed. The backup was copied to the clipboard.' });
+    }).catch(() => {
+      setImportNotice({ kind: 'error', message: 'Could not download or copy the backup.' });
+    });
+  };
+
+  const applyImportedBackup = (data) => {
+    if (Object.prototype.hasOwnProperty.call(data, 'workoutLogs')) setWorkoutLogs(data.workoutLogs);
+    if (Object.prototype.hasOwnProperty.call(data, 'blocks')) setBlocks(data.blocks);
+    if (Object.prototype.hasOwnProperty.call(data, 'blockMetadata')) setBlockMetadata(data.blockMetadata);
+    if (Object.prototype.hasOwnProperty.call(data, 'currentBlock')) setCurrentBlock(data.currentBlock);
+    if (Object.prototype.hasOwnProperty.call(data, 'trainingMaxes')) setTrainingMaxes(data.trainingMaxes);
+    if (Object.prototype.hasOwnProperty.call(data, 'personalRecords')) {
+      setPersonalRecords(data.personalRecords);
+    } else if (data.workoutLogs && typeof data.workoutLogs === 'object') {
+      // Older exports omitted personal records. Rebuild them from the logs instead of wiping them.
+      setPersonalRecords(migrateHistoricalPRs(data.workoutLogs));
+    }
+    // The week effect writes currentWeek back onto the active cycle. Set it from the file
+    // first so that write is a no-op and the imported metadata stays byte-for-byte.
+    const week = currentWeekFromBackup(data);
+    if (week) setCurrentWeek(week);
+    if (user?.id) markSyncPending(user.id);
+  };
+
+  const confirmImport = () => {
+    if (!importReview || importBusyRef.current) return;
+    importBusyRef.current = true;
     try {
-      const blob = new Blob([jsonString], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `workout-tracker-backup-${todayLocalISO()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (error) {
-      navigator.clipboard.writeText(jsonString).then(() => {
-        alert('Data copied to clipboard!');
-      }).catch(() => {
-        prompt('Copy this data:', jsonString);
-      });
+      const backup = currentExportPayload(new Date().toISOString());
+      const jsonString = JSON.stringify(backup, null, 2);
+      let stored = false;
+      try {
+        localStorage.setItem(PRE_IMPORT_BACKUP_KEY, jsonString);
+        stored = true;
+      } catch { /* quota: the download below is the other copy */ }
+      const downloaded = downloadJsonFile(jsonString, `workout-tracker-pre-import-${todayLocalISO()}.json`);
+      if (!stored && !downloaded) {
+        setImportNotice({
+          kind: 'error',
+          message: 'Import cancelled because the current data could not be backed up.',
+        });
+        return;
+      }
+      applyImportedBackup(importReview.data);
+      const done = importReview.onSuccess;
+      setImportReview(null);
+      const where = stored && downloaded
+        ? 'A copy of your previous data was downloaded and kept in this browser.'
+        : stored
+          ? 'A copy of your previous data was kept in this browser.'
+          : 'A copy of your previous data was downloaded.';
+      setImportNotice({ kind: 'success', message: `Backup imported. ${where}` });
+      if (done) done();
+    } finally {
+      importBusyRef.current = false;
     }
   };
 
   const importData = (event, onSuccess) => {
-    const file = event.target.files[0];
+    const input = event.target;
+    const file = input.files && input.files[0];
+    if (input) input.value = '';
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = (e) => {
+      setImportReview(null);
+      const text = String(e.target?.result ?? '').replace(/^\uFEFF/, '');
+      let data;
       try {
-        const data = JSON.parse(e.target.result);
-        if (!data || typeof data !== 'object') {
-          alert('Invalid backup file: not a valid JSON object.');
-          return;
-        }
-        if (data.workoutLogs !== undefined && typeof data.workoutLogs !== 'object') {
-          alert('Invalid backup file: workoutLogs has unexpected format.');
-          return;
-        }
-        if (data.workoutLogs) setWorkoutLogs(data.workoutLogs);
-        if (data.blocks) setBlocks(data.blocks);
-        if (data.currentBlock) setCurrentBlock(data.currentBlock);
-        if (data.blockMetadata) setBlockMetadata(data.blockMetadata);
-        if (data.trainingMaxes && typeof data.trainingMaxes === 'object') setTrainingMaxes(data.trainingMaxes);
-        if (data.personalRecords) {
-          setPersonalRecords(data.personalRecords);
-        } else if (data.workoutLogs) {
-          // Backward compatibility: recalculate PRs for old exports
-          const migratedPRs = migrateHistoricalPRs(data.workoutLogs);
-          setPersonalRecords(migratedPRs);
-        }
-        alert('Data imported successfully!');
-        if (onSuccess) onSuccess();
-      } catch (error) {
-        alert('Error importing data: ' + error.message);
+        data = JSON.parse(text);
+      } catch {
+        setImportNotice({ kind: 'error', message: 'Could not read that file as JSON.' });
+        return;
       }
+      const result = validateBackup(data);
+      if (!result.ok) {
+        setImportNotice({ kind: 'error', message: result.error });
+        return;
+      }
+      setImportNotice(null);
+      setImportReview({
+        counts: result.counts,
+        data,
+        fileName: file.name,
+        onSuccess,
+      });
+    };
+    reader.onerror = () => {
+      setImportNotice({ kind: 'error', message: 'Could not read that file.' });
     };
     reader.readAsText(file);
   };
 
-  // Auth handlers
+  const closeAuthModal = () => {
+    setShowAuthModal(false);
+    setAuthError('');
+    setAuthNotice('');
+    setAuthMode('login');
+  };
+
+  // Auth handlers. Sign-up is refused before any network call when the build
+  // flag is not exactly "true", even if the form was opened another way.
   const handleAuth = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAuthNotice('');
+
+    const form = e.currentTarget;
+    const email = readFormField(form, 'email', authEmail).trim();
+    const password = readFormField(form, 'password', authPassword);
+    setAuthEmail(email);
+    if (form.elements?.namedItem?.('password')) setAuthPassword(password);
+
+    if (authMode === 'signup' && !isSignupAllowed()) {
+      setAuthError('Sign up is not available.');
+      return;
+    }
 
     if (!supabase) {
       setAuthError('Cloud sync not configured');
@@ -2112,23 +2382,36 @@ const WorkoutTracker = () => {
 
     try {
       if (authMode === 'signup') {
-        const { error } = await supabase.auth.signUp({
-          email: authEmail,
-          password: authPassword
+        const { error } = await supabase.auth.signUp({ email, password });
+        if (error) throw error;
+        setShowAuthModal(false);
+        setAuthEmail('');
+        setAuthPassword('');
+        setAuthMode('login');
+      } else if (authMode === 'reset') {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: passwordResetRedirectUrl(),
         });
         if (error) throw error;
+        setAuthNotice('Check your email for a password reset link.');
+      } else if (authMode === 'recovery') {
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) throw error;
+        if ((window.location.hash || '').includes('type=recovery')) {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        setAuthPassword('');
+        setAuthMode('login');
+        setShowAuthModal(false);
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: authPassword
-        });
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        setShowAuthModal(false);
+        setAuthEmail('');
+        setAuthPassword('');
       }
-      setShowAuthModal(false);
-      setAuthEmail('');
-      setAuthPassword('');
     } catch (error) {
-      setAuthError(error.message);
+      setAuthError(error.message || 'Something went wrong.');
     }
   };
 
@@ -2891,7 +3174,10 @@ const WorkoutTracker = () => {
     }
 
     // Local write is verified; flag it as not-yet-in-the-cloud until an upsert succeeds.
-    if (user && supabase) markSyncPending(user.id);
+    if (user && supabase) {
+      markSyncPending(user.id);
+      setCloudSync({ phase: 'pending', detail: '' });
+    }
 
     // Functional updates: the old closure spreads dropped concurrent changes, and folding PRs
     // over an accumulator is what makes every exercise's PRs survive instead of just the last.
@@ -2959,7 +3245,10 @@ const WorkoutTracker = () => {
       sets: ex.sets.map(({ completed, weightSource, ...set }) => set)
     }));
     savePlan(currentBlock, currentWeek, selectedDay, exercisesToSave);
-    if (user && supabase) markSyncPending(user.id);
+    if (user && supabase) {
+      markSyncPending(user.id);
+      setCloudSync({ phase: 'pending', detail: '' });
+    }
 
     deleteDraft(currentLogKey);
     setDraftSavedAt(null);
@@ -3142,11 +3431,26 @@ const WorkoutTracker = () => {
       getTrainingMaxes: () => trainingMaxes,
       getWorkoutLogs: () => workoutLogs,
       getBlockMetadata: () => blockMetadata,
+      getBlocks: () => blocks,
+      getPersonalRecords: () => personalRecords,
+      getCurrentBlock: () => currentBlock,
+      getCurrentWeek: () => currentWeek,
+      getExportPayload: () => currentExportPayload(new Date().toISOString()),
+      readPreImportBackup: () => {
+        try { return localStorage.getItem(PRE_IMPORT_BACKUP_KEY); } catch { return null; }
+      },
       getSessionTimer: () => sessionTimer,
       getExercises: () => exercises,
       readDrafts,
+      openAuth: (mode = 'login') => {
+        const next = mode === 'signup' || mode === 'reset' || mode === 'recovery' ? mode : 'login';
+        setAuthError('');
+        setAuthNotice('');
+        setAuthMode(next);
+        setShowAuthModal(true);
+      },
     };
-  }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, mergeExercises, loadDayIntoLogView]);
+  }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, blocks, personalRecords, currentBlock, currentWeek, mergeExercises, loadDayIntoLogView]);
 
   // Best available fill for a set's empty fields when it's marked complete: the previous set in
   // this exercise, then the template target/%TM, then the matching set from the last session.
@@ -3213,13 +3517,29 @@ const WorkoutTracker = () => {
     }
   };
 
+  const syncStatus = syncChipStatus({
+    userId: user?.id,
+    sessionEnded,
+    phase: cloudSync.phase,
+    marker: readSyncPending(),
+  });
+
   return (
     <div className="max-w-4xl mx-auto p-4 md:p-6 bg-gray-900 min-h-screen overflow-x-hidden">
       <div className="mb-6">
-        <h1 className="text-2xl md:text-3xl font-bold text-gray-100 mb-2">Workout Tracker</h1>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <h1 className="text-2xl md:text-3xl font-bold text-gray-100">Workout Tracker</h1>
+          {!authLoading && (
+            <SyncStatusChip
+              status={syncStatus}
+              detail={cloudSync.detail}
+              onRetry={() => upsertToSupabase()}
+            />
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2">
           <p className="text-gray-400 text-sm md:text-base">Periodized training with progression tracking</p>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {!authLoading && supabase && (
               user ? (
                 <div className="flex items-center gap-2">
@@ -3247,6 +3567,25 @@ const WorkoutTracker = () => {
           </div>
         </div>
       </div>
+
+      {signedOutBanner && (
+        <div
+          data-signed-out-banner
+          role="status"
+          className="mb-4 flex items-start gap-3 p-3 rounded-lg border bg-amber-950/50 border-amber-700/60 text-amber-100"
+        >
+          <p className="text-sm flex-1">Signed out. Cloud sync is off until you sign in again.</p>
+          <button
+            type="button"
+            onClick={() => setSignedOutBanner(false)}
+            className="shrink-0 text-amber-200/70 hover:text-amber-50"
+            title="Dismiss"
+            aria-label="Dismiss signed out notice"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-1 mb-6 p-1 bg-gray-800 rounded-xl border border-gray-700">
         <button
@@ -4594,12 +4933,9 @@ const WorkoutTracker = () => {
                 Import Backup
                 <input
                   type="file"
-                  accept="application/json"
+                  accept="application/json,.json"
                   className="hidden"
-                  onChange={(e) => {
-                    importData(e);
-                    e.target.value = '';
-                  }}
+                  onChange={(e) => importData(e)}
                 />
               </label>
               <button
@@ -6200,6 +6536,31 @@ const WorkoutTracker = () => {
 
       {/* Save outcome. Success auto-clears; an error stays until dismissed — a failed save is
           exactly the case where a toast that disappears would leave the user thinking it worked. */}
+      {importNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md" data-testid="import-notice">
+          <div
+            role={importNotice.kind === 'error' ? 'alert' : 'status'}
+            className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
+              importNotice.kind === 'success'
+                ? 'bg-emerald-950/95 border-emerald-700 text-emerald-200'
+                : 'bg-red-950/95 border-red-700 text-red-200'
+            }`}
+          >
+            {importNotice.kind === 'success'
+              ? <Check className="w-5 h-5 shrink-0 mt-0.5" />
+              : <X className="w-5 h-5 shrink-0 mt-0.5" />}
+            <span className="text-sm flex-1">{importNotice.message}</span>
+            <button
+              onClick={() => setImportNotice(null)}
+              className="shrink-0 text-current opacity-60 hover:opacity-100"
+              title="Dismiss"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {saveNotice && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md">
           <div className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
@@ -6796,54 +7157,223 @@ const WorkoutTracker = () => {
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
           <div className="bg-gray-800 border border-gray-700 rounded-xl p-6 max-w-sm w-full">
             <ModalHeader
-              title={authMode === 'login' ? 'Sign In' : 'Create Account'}
-              onClose={() => { setShowAuthModal(false); setAuthError(''); }}
+              title={
+                authMode === 'signup' ? 'Create Account'
+                : authMode === 'reset' ? 'Reset Password'
+                : authMode === 'recovery' ? 'Set a New Password'
+                : 'Sign In'
+              }
+              onClose={closeAuthModal}
             />
             <p className="text-sm text-gray-400 mb-4">
-              Sign in to sync your workouts across devices.
+              {authMode === 'signup' && 'Create an account to sync your workouts across devices.'}
+              {authMode === 'reset' && 'Enter your email and we will send you a link to reset your password.'}
+              {authMode === 'recovery' && 'Choose a new password for this account.'}
+              {authMode === 'login' && 'Sign in to sync your workouts across devices.'}
             </p>
 
-            <form onSubmit={handleAuth} className="space-y-3">
-              <input
-                type="email"
-                placeholder="Email"
-                value={authEmail}
-                onChange={e => setAuthEmail(e.target.value)}
-                required
-                className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500"
-              />
-              <input
-                type="password"
-                placeholder="Password (min 6 chars)"
-                value={authPassword}
-                onChange={e => setAuthPassword(e.target.value)}
-                required
-                minLength={6}
-                className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500"
-              />
-              {authError && (
-                <p className="text-red-400 text-xs">{authError}</p>
-              )}
-              <button
-                type="submit"
-                className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors"
-              >
-                {authMode === 'login' ? 'Sign In' : 'Sign Up'}
-              </button>
-            </form>
-            <p className="text-center text-sm text-gray-400 mt-3">
-              {authMode === 'login' ? (
-                <>No account?{' '}
-                  <button onClick={() => { setAuthMode('signup'); setAuthError(''); }}
-                    className="text-blue-400 hover:underline">Sign up</button>
-                </>
-              ) : (
-                <>Have an account?{' '}
-                  <button onClick={() => { setAuthMode('login'); setAuthError(''); }}
-                    className="text-blue-400 hover:underline">Sign in</button>
-                </>
-              )}
+            {authMode === 'login' && (
+              <form id="auth-login-form" name="login" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <div>
+                  <label htmlFor="auth-email" className="block text-xs text-gray-400 mb-1">Email</label>
+                  <input
+                    id="auth-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={e => setAuthEmail(e.target.value)}
+                    required
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-password" className="block text-xs text-gray-400 mb-1">Password</label>
+                  <input
+                    id="auth-password"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Password (min 6 chars)"
+                    value={authPassword}
+                    onChange={e => setAuthPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <div className="text-right">
+                  <button
+                    type="button"
+                    onClick={() => { setAuthMode('reset'); setAuthError(''); setAuthNotice(''); }}
+                    className="text-sm text-blue-400 hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Sign In</button>
+              </form>
+            )}
+
+            {authMode === 'signup' && (
+              <form id="auth-signup-form" name="signup" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <div>
+                  <label htmlFor="auth-signup-email" className="block text-xs text-gray-400 mb-1">Email</label>
+                  <input
+                    id="auth-signup-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={e => setAuthEmail(e.target.value)}
+                    required
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-signup-password" className="block text-xs text-gray-400 mb-1">Password</label>
+                  <input
+                    id="auth-signup-password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Password (min 6 chars)"
+                    value={authPassword}
+                    onChange={e => setAuthPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    passwordrules="minlength: 6;"
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Sign Up</button>
+              </form>
+            )}
+
+            {authMode === 'reset' && (
+              <form id="auth-reset-form" name="reset-password" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <div>
+                  <label htmlFor="auth-reset-email" className="block text-xs text-gray-400 mb-1">Email</label>
+                  <input
+                    id="auth-reset-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={e => setAuthEmail(e.target.value)}
+                    required
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Send reset link</button>
+              </form>
+            )}
+
+            {authMode === 'recovery' && (
+              <form id="auth-recovery-form" name="new-password" method="post" autoComplete="on" onSubmit={handleAuth} className="space-y-3">
+                <input
+                  id="auth-recovery-username"
+                  name="username"
+                  type="email"
+                  autoComplete="username"
+                  value={user?.email || authEmail}
+                  readOnly
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  style={{ display: 'none' }}
+                />
+                <div>
+                  <label htmlFor="auth-recovery-password" className="block text-xs text-gray-400 mb-1">New password</label>
+                  <input
+                    id="auth-recovery-password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="New password (min 6 chars)"
+                    value={authPassword}
+                    onChange={e => setAuthPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    passwordrules="minlength: 6;"
+                    className={AUTH_INPUT_CLASS}
+                  />
+                </div>
+                <AuthFeedback error={authError} notice={authNotice} />
+                <button type="submit" className={AUTH_SUBMIT_CLASS}>Update password</button>
+              </form>
+            )}
+
+            {(authMode !== 'login' || isSignupAllowed()) && (
+              <p className="text-center text-sm text-gray-400 mt-3">
+                {authMode === 'login' && isSignupAllowed() && (
+                  <>No account?{' '}
+                    <button type="button" onClick={() => { setAuthMode('signup'); setAuthError(''); setAuthNotice(''); }}
+                      className="text-blue-400 hover:underline">Sign up</button>
+                  </>
+                )}
+                {authMode === 'signup' && (
+                  <>Have an account?{' '}
+                    <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice(''); }}
+                      className="text-blue-400 hover:underline">Sign in</button>
+                  </>
+                )}
+                {(authMode === 'reset' || authMode === 'recovery') && (
+                  <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice(''); }}
+                    className="text-blue-400 hover:underline">Back to sign in</button>
+                )}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {importReview && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[55] p-4" data-testid="import-review">
+          <div
+            role="dialog"
+            aria-labelledby="import-review-title"
+            className="bg-gray-800 border border-gray-700 rounded-xl p-6 max-w-lg w-full max-h-[90vh] overflow-y-auto"
+          >
+            <ModalHeader title={<span id="import-review-title">Import backup</span>} onClose={() => setImportReview(null)} />
+            <p className="text-sm text-gray-400 mb-4">
+              This replaces your current data with the file below. A backup of what you have now is saved first.
             </p>
+            <p className="text-xs text-gray-500 mb-3 break-all">{importReview.fileName}</p>
+            <ul className="text-sm text-gray-100 space-y-1 mb-5 list-disc pl-5">
+              {importReview.counts.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setImportReview(null)}
+                className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg text-sm"
+                data-testid="import-cancel"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmImport}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium"
+                data-testid="import-confirm"
+              >
+                Import backup
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -6898,7 +7428,7 @@ const WorkoutTracker = () => {
                 </div>
                 <input
                   type="file"
-                  accept=".json"
+                  accept="application/json,.json"
                   className="hidden"
                   onChange={(e) => {
                     importData(e, () => {
