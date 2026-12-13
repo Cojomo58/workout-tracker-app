@@ -18,6 +18,7 @@ React-based workout tracking application for logging strength training, cardio, 
 workout-tracker-app/
 ├── src/
 │   ├── App.jsx            # Main component (monolithic) — includes ExerciseTypeBadge, ModalHeader, createEmptyBlock, STARTER_TEMPLATES above WorkoutTracker
+│   ├── workoutPure.js     # Pure training-max, prescription, and exercise-similarity helpers
 │   ├── supabaseClient.js  # Supabase client singleton
 │   ├── main.jsx           # React entry point
 │   └── index.css          # @import "tailwindcss" + @theme block (custom colors/animations)
@@ -143,16 +144,16 @@ trainingMaxes = {
 - `loadFromLocalStorage()`: Load all data from localStorage (seeds blockMetadata for existing users)
 - `loadFromCloud()`: Load all data from Supabase + cache to localStorage
 - `roundToNearest2_5()`: Round weight to nearest 2.5 lb increment
-- `estimate1RM(weight, reps)`: Module-level, pure — Epley formula estimate (used by auto-TM effect and many other places)
+- `estimate1RM(weight, reps)`: `src/workoutPure.js`. Epley formula estimate (used by the auto-TM effect and many other places)
 - `deriveTrainingMax(true1RM, pct)`: Calculate training max from 1RM and percentage
 - `getPercentageWeight(exerciseName, percentage)`: Get auto-fill weight for a given TM%
 - `saveTrainingMax(exerciseName, true1RM, pct)`: Save/update a training max entry (wraps `foldTrainingMax`)
 - `foldTrainingMax(prevMap, name, true1RM, pct, today)`: Module-level, pure — returns a NEW TM map with one entry folded in; lets the cycle rollover build a whole map synchronously
-- `buildAutoTrainingMaxes(logs, tmMap, today)`: Module-level, pure — auto-create and auto-raise TMs; returns `{ map, changed }` or original reference if unchanged (stops effect loop)
+- `buildAutoTrainingMaxes(logs, tmMap, today)`: `src/workoutPure.js`. Auto-create and auto-raise TMs; returns `{ map, changed }` or the original reference if unchanged (stops the effect loop)
 - `lookupTrainingMax(name)` / `resolveTMKey(name, tmLink, tmKeys)`: Tolerant TM lookup (exact → case-insensitive) and full resolution (`tmLink` → exact → case-insensitive → fuzzy)
 - `buildCycleRolloverSuggestions(blockNum)`: What every trained exercise's TM should become next cycle — `{ rows, untrained }`, writes nothing
 - `startNewCycle(rowsToApply)`: The only path that advances a cycle; applies confirmed TMs and snapshots both cycles
-- `cycleIncrementFor(name)`: +10 lb lower body / +5 lb upper body standard cycle bump
+- `cycleIncrementFor(name)`: `src/workoutPure.js`. +10 lb lower body / +5 lb upper body standard cycle bump
 - `snapshotTrainingMaxes(tmMap)`: Strip a TM map down to the per-cycle record stored on `blockMetadata`
 
 ## Training Cycle (Block) Management
@@ -229,7 +230,7 @@ trainingMaxes = {
 - **Per-cycle snapshots:** the same `setBlockMetadata` update stores `trainingMaxSnapshot` (via `snapshotTrainingMaxes()`, which drops `history`) on both the finishing block (pre-apply values, never overwriting an existing snapshot) and the new one (post-apply). Rides the existing `block_metadata` JSONB column — **no migration**, and export/import carry it for free. The `trainingMaxByCycle` memo reads them back into a `C1 212.5 → C2 230` line on each Progress → Training Maxes card (consecutive equal values collapse).
 - **Modal:** clone of the TM-suggestion modal with per-row checkboxes *and* an editable New TM field per row; an edited TM is back-derived into a 1RM on apply. **Skip** starts the cycle changing nothing.
 - **Shared resolution:** `resolveTMKey(name, tmLink, tmKeys)` (`tmLink` → exact → case-insensitive → `findSimilarExercise`) is now used by both `buildTMSuggestions()` and the rollover, so the per-save and per-cycle paths agree. `lookupTrainingMax()` gives `getPercentageWeight()`/`getBest1RM()` the same case-insensitive fallback the log-view %TM badge always had — without it a template exercise spelled "bench press" silently auto-filled nothing against a "Bench Press" TM.
-- `estimate1RM`, `roundToNearest2_5`, `deriveTrainingMax`, `foldTrainingMax`, `buildAutoTrainingMaxes`, `cycleIncrementFor` and `snapshotTrainingMaxes` are **module-level and pure** (top of App.jsx, next to `performedSets`); `saveTrainingMax` is now a one-line wrapper over `foldTrainingMax`.
+- `estimate1RM`, `roundToNearest2_5`, `deriveTrainingMax`, `foldTrainingMax`, `buildAutoTrainingMaxes`, `cycleIncrementFor`, `prescriptionForWeek`, `performedSets`, and the exercise-name similarity helpers live in `src/workoutPure.js`. `snapshotTrainingMaxes` stays in App.jsx. `saveTrainingMax` is a one-line wrapper over `foldTrainingMax`.
 
 ### Planning ahead (v3.1)
 - **The problem it solves:** setting up a future day's weights required Save Workout, which writes a real log — hijacking `getNextUpSlot`/"Next up" (it jumps past the planned day), the opening week (a stored week ahead of the logs used to win, so peeking at a future week stuck the app there), PRs and TM suggestions (recorded from weights never actually lifted), "last session" (the planned day shows up as history), and the session clock (planning time got stamped as `durationSeconds`). A **plan** is a separate concept: exercises saved for a day, without any of that.
@@ -258,7 +259,7 @@ trainingMaxes = {
 - **Manage Exercises** section: `manageExOpen` state (default closed); content (duplicate-merge tool + rename/delete list) unchanged, just relocated and collapsed.
 
 ## Duplicate Exercise Detection (v2.4)
-- Module-level pure helpers (top of App.jsx): `EXERCISE_ABBREV` (db→dumbbell, bb→barbell, ohp→overhead press, etc.), `normalizeExerciseTokens()` (lowercase, expand abbreviations, strip stop-words, crude singularize), `exerciseSimilarity()` (Jaccard over normalized token sets), `findSimilarExercise(name, candidates, threshold=0.6)`.
+- Exercise-name helpers in `src/workoutPure.js`: `EXERCISE_ABBREV` (db→dumbbell, bb→barbell, ohp→overhead press, etc.), `normalizeExerciseTokens()` (lowercase, expand abbreviations, strip stop-words, crude singularize), `exerciseSimilarity()` (Jaccard over normalized token sets), `findSimilarExercise(name, candidates, threshold=0.6)`.
 - `allKnownExerciseNames` memo: dedup pool of every name across logs + training maxes + template — the candidate set for detection.
 - **Inline warning while logging:** each exercise card shows an amber "Similar to existing '<name>'" banner when `findSimilarExercise` matches, with a one-click button that renames the in-progress exercise to the canonical name (no history merge — the workout isn't saved yet).
 - **Merge tool in Manage Exercises:** `duplicateClusters` memo (union-find over `allKnownExerciseNames` at similarity ≥ 0.6) lists "Possible duplicates". User picks the keeper (defaults to a TM entry if one exists, else the longest name) and merges; `mergeExercises(fromNames, toName)` relabels logs, recomputes PRs from the merged logs via `migrateHistoricalPRs()`, folds TMs keeping the highest `true1RM`, and relabels template `name`/`tmLink`.
@@ -378,7 +379,7 @@ npm run preview # Preview production build
 - Supabase env vars injected during CI build via GitHub repository variables
 
 ## Notes
-- Single-file architecture in App.jsx + supabaseClient.js
+- UI lives in App.jsx. Pure training-max, prescription, and similarity helpers live in src/workoutPure.js. Supabase client is supabaseClient.js.
 - Cloud sync via Supabase when logged in, localStorage-only guest mode when not
 - Export/import works regardless of login state (reads from React state); export version 2.1 (unchanged)
 - "Full Reset (Keep PRs)" button in template editor: clears logs, template, metrics, training maxes, resets block to 1 — preserves personalRecords
