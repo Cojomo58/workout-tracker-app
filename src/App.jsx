@@ -3,6 +3,7 @@ import { Plus, Minus, ChevronLeft, ChevronRight, ChevronDown, ArrowUp, ArrowDown
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import Fuse from 'fuse.js';
 import { supabase } from './supabaseClient';
+import { isOfflineSyncError, syncChipStatus, syncMarkerFor } from './syncStatus.js';
 import { findTemplateExercise, setsForNewWeek } from './prefillWeek.js';
 import {
   roundToNearest2_5,
@@ -105,6 +106,69 @@ const clearSyncPending = (token) => {
     if (token && localStorage.getItem(SYNC_PENDING_KEY) === token) localStorage.removeItem(SYNC_PENDING_KEY);
   } catch { /* ignore */ }
 };
+
+// Header chip copy. The visible label is the status word; the title is the longer explanation.
+const SYNC_CHIP = {
+  guest: {
+    label: 'Guest',
+    title: 'Not signed in. Workouts stay on this device.',
+    className: 'bg-gray-800 text-gray-300 border-gray-600',
+  },
+  synced: {
+    label: 'Synced',
+    title: 'Cloud copy is up to date.',
+    className: 'bg-emerald-950/80 text-emerald-300 border-emerald-800',
+  },
+  pending: {
+    label: 'Pending',
+    title: 'Saved on this device. Waiting to sync.',
+    className: 'bg-amber-950/80 text-amber-200 border-amber-700',
+  },
+  error: {
+    label: 'Error',
+    title: 'Cloud save failed. Your workouts are still on this device. Tap to try again.',
+    className: 'bg-red-950/80 text-red-300 border-red-800',
+  },
+  'signed-out': {
+    label: 'Signed out',
+    title: 'Session ended. Sign in to sync again.',
+    className: 'bg-amber-950/80 text-amber-100 border-amber-600',
+  },
+};
+
+function SyncStatusChip({ status, detail, onRetry }) {
+  const chip = SYNC_CHIP[status] || SYNC_CHIP.guest;
+  const title = status === 'error' && detail ? `${chip.title} ${detail}` : chip.title;
+  const className = `shrink-0 text-xs font-medium px-2 py-0.5 rounded-full border ${chip.className}`;
+  if (status === 'error') {
+    return (
+      <button
+        type="button"
+        data-sync-status={status}
+        onClick={onRetry}
+        role="status"
+        aria-live="polite"
+        aria-label={`Sync status: ${chip.label}`}
+        title={title}
+        className={className}
+      >
+        {chip.label}
+      </button>
+    );
+  }
+  return (
+    <span
+      data-sync-status={status}
+      role="status"
+      aria-live="polite"
+      aria-label={`Sync status: ${chip.label}`}
+      title={title}
+      className={className}
+    >
+      {chip.label}
+    </span>
+  );
+}
 
 // Which week to open on. getNextUpSlot alone returns week 1 for any block with no logs yet,
 // which is how a cycle that hadn't been saved to in a while kept reopening on Week 1 — so with
@@ -683,6 +747,14 @@ const WorkoutTracker = () => {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  // Cloud chip. phase is idle until the first upsert settles, then synced, pending, or error.
+  const [cloudSync, setCloudSync] = useState({ phase: 'idle', detail: '' });
+  const cloudSyncRef = useRef(cloudSync);
+  cloudSyncRef.current = cloudSync;
+  // SIGNED_OUT (logout, expired session, or signed out elsewhere). The chip stays
+  // "Signed out" until the next sign-in. The banner can be dismissed on its own.
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const [signedOutBanner, setSignedOutBanner] = useState(false);
   // Manage exercises (rename / delete across all logs + PRs)
   const [exRenameTarget, setExRenameTarget] = useState(null); // name being renamed
   const [exRenameValue, setExRenameValue] = useState('');
@@ -988,8 +1060,19 @@ const WorkoutTracker = () => {
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
+      (event, session) => {
         setUser(session?.user ?? null);
+        // The session ending used to update `user` and stop. Surface it: the header
+        // chip switches to Signed out, and a banner explains that cloud sync is off.
+        // SIGNED_IN also fires when a stored session is recovered on load, so this
+        // does not clear the chip. The next upsert sets Synced or Error on its own.
+        if (event === 'SIGNED_OUT') {
+          setSessionEnded(true);
+          setSignedOutBanner(true);
+        } else if (session?.user) {
+          setSessionEnded(false);
+          setSignedOutBanner(false);
+        }
       }
     );
 
@@ -1270,9 +1353,12 @@ const WorkoutTracker = () => {
     } catch { /* quota — the metadata copy is the source of truth anyway */ }
   }, [currentBlock, currentWeek, dataLoaded]);
 
-  // Debounced save to Supabase
+  // Debounced save to Supabase. A failed fetch while a save is waiting stays Pending
+  // (the chip retries on reconnect). An API rejection, code and all, is Error.
   const upsertToSupabase = useCallback(async () => {
-    if (!user || !supabase) return;
+    // dataLoaded guards the empty initial state. A reconnect poll must not upload
+    // that blank state over a save that is still being read from storage.
+    if (!user || !supabase || !dataLoaded) return;
     const pendingToken = readSyncPending(); // captured before the request so a later save isn't cleared by it
     try {
       const { error } = await supabase
@@ -1289,10 +1375,22 @@ const WorkoutTracker = () => {
 
       if (error) throw error;
       clearSyncPending(pendingToken);
+      if (syncMarkerFor(user.id, readSyncPending())) setCloudSync({ phase: 'pending', detail: '' });
+      else setCloudSync({ phase: 'synced', detail: '' });
     } catch (error) {
       console.error('Error saving to Supabase:', error);
+      const offline = isOfflineSyncError(error, typeof navigator === 'undefined' ? true : navigator.onLine);
+      const waiting = syncMarkerFor(user.id, pendingToken)
+        || syncMarkerFor(user.id, readSyncPending())
+        || cloudSyncRef.current.phase === 'pending';
+      if (offline && waiting) {
+        setCloudSync({ phase: 'pending', detail: '' });
+      } else if (!offline) {
+        const detail = String(error?.message || 'Cloud save failed').slice(0, 180);
+        setCloudSync({ phase: 'error', detail });
+      }
     }
-  }, [user, workoutLogs, blocks, personalRecords, currentBlock, blockMetadata, trainingMaxes]);
+  }, [user, dataLoaded, workoutLogs, blocks, personalRecords, currentBlock, blockMetadata, trainingMaxes]);
 
   const saveToSupabase = useCallback(() => {
     if (!user || !supabase || !dataLoaded) return;
@@ -1335,6 +1433,34 @@ const WorkoutTracker = () => {
       window.removeEventListener('pagehide', flushPendingSave);
     };
   }, [upsertToSupabase]);
+
+  // A save that landed locally but not in the cloud should read Pending as soon as
+  // the account is known, before the debounced upsert returns.
+  React.useEffect(() => {
+    if (!user) return;
+    if (syncMarkerFor(user.id, readSyncPending())) {
+      setCloudSync(prev => (prev.phase === 'error' ? prev : { phase: 'pending', detail: '' }));
+    }
+  }, [user]);
+
+  // Reconnect: the online event retries a Pending save. A short poll covers browsers
+  // that never fire that event. An Error (the server rejected the row) is not retried
+  // from here; the chip itself is the retry control.
+  React.useEffect(() => {
+    if (!user || !supabase) return undefined;
+    const retryIfWaiting = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (cloudSyncRef.current.phase === 'error') return;
+      const waiting = cloudSyncRef.current.phase === 'pending' || syncMarkerFor(user.id, readSyncPending());
+      if (waiting) upsertToSupabase();
+    };
+    window.addEventListener('online', retryIfWaiting);
+    const timer = setInterval(retryIfWaiting, 2000);
+    return () => {
+      window.removeEventListener('online', retryIfWaiting);
+      clearInterval(timer);
+    };
+  }, [user, supabase, upsertToSupabase]);
 
   // Rest timer tick — re-renders every second while running so the countdown display (computed
   // from endsAt/Date.now() at render time, not decremented here) stays live. Also fires the
@@ -3070,7 +3196,10 @@ const WorkoutTracker = () => {
     }
 
     // Local write is verified; flag it as not-yet-in-the-cloud until an upsert succeeds.
-    if (user && supabase) markSyncPending(user.id);
+    if (user && supabase) {
+      markSyncPending(user.id);
+      setCloudSync({ phase: 'pending', detail: '' });
+    }
 
     // Functional updates: the old closure spreads dropped concurrent changes, and folding PRs
     // over an accumulator is what makes every exercise's PRs survive instead of just the last.
@@ -3138,7 +3267,10 @@ const WorkoutTracker = () => {
       sets: ex.sets.map(({ completed, weightSource, ...set }) => set)
     }));
     savePlan(currentBlock, currentWeek, selectedDay, exercisesToSave);
-    if (user && supabase) markSyncPending(user.id);
+    if (user && supabase) {
+      markSyncPending(user.id);
+      setCloudSync({ phase: 'pending', detail: '' });
+    }
 
     deleteDraft(currentLogKey);
     setDraftSavedAt(null);
@@ -3392,13 +3524,29 @@ const WorkoutTracker = () => {
     }
   };
 
+  const syncStatus = syncChipStatus({
+    userId: user?.id,
+    sessionEnded,
+    phase: cloudSync.phase,
+    marker: readSyncPending(),
+  });
+
   return (
     <div className="max-w-4xl mx-auto p-4 md:p-6 bg-gray-900 min-h-screen overflow-x-hidden">
       <div className="mb-6">
-        <h1 className="text-2xl md:text-3xl font-bold text-gray-100 mb-2">Workout Tracker</h1>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <h1 className="text-2xl md:text-3xl font-bold text-gray-100">Workout Tracker</h1>
+          {!authLoading && (
+            <SyncStatusChip
+              status={syncStatus}
+              detail={cloudSync.detail}
+              onRetry={() => upsertToSupabase()}
+            />
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2">
           <p className="text-gray-400 text-sm md:text-base">Periodized training with progression tracking</p>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {!authLoading && supabase && (
               user ? (
                 <div className="flex items-center gap-2">
@@ -3426,6 +3574,25 @@ const WorkoutTracker = () => {
           </div>
         </div>
       </div>
+
+      {signedOutBanner && (
+        <div
+          data-signed-out-banner
+          role="status"
+          className="mb-4 flex items-start gap-3 p-3 rounded-lg border bg-amber-950/50 border-amber-700/60 text-amber-100"
+        >
+          <p className="text-sm flex-1">Signed out. Cloud sync is off until you sign in again.</p>
+          <button
+            type="button"
+            onClick={() => setSignedOutBanner(false)}
+            className="shrink-0 text-amber-200/70 hover:text-amber-50"
+            title="Dismiss"
+            aria-label="Dismiss signed out notice"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-1 mb-6 p-1 bg-gray-800 rounded-xl border border-gray-700">
         <button
