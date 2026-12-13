@@ -12,6 +12,12 @@ import {
   durationSecondsForLog,
   sessionClockAction,
 } from './workoutPure.js';
+import {
+  PRE_IMPORT_BACKUP_KEY,
+  buildExportPayload,
+  currentWeekFromBackup,
+  validateBackup,
+} from './backupImport.js';
 
 const DEFAULT_TM_PERCENT = 90;
 
@@ -204,6 +210,7 @@ if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
   window.__wtPure = {
     foldTrainingMax, prescriptionForWeek, roundToNearest2_5, deriveTrainingMax, setsForNewWeek, findTemplateExercise,
     exercisesForDayCard, durationSecondsForLog, sessionClockAction,
+    validateBackup, buildExportPayload, currentWeekFromBackup,
   };
 }
 
@@ -593,6 +600,23 @@ function RestTimerBar({ remainingMs, remainingSeconds, running, label, muted, mi
   );
 }
 
+function downloadJsonFile(jsonString, filename) {
+  try {
+    const blob = new Blob([jsonString], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const WorkoutTracker = () => {
   const [view, setView] = useState('calendar');
   const [currentBlock, setCurrentBlock] = useState(1);
@@ -616,6 +640,9 @@ const WorkoutTracker = () => {
   const [draftBanner, setDraftBanner] = useState(null); // { savedAt } when a restored draft is showing
   const [planBanner, setPlanBanner] = useState(null); // { savedAt } when a loaded plan (not a draft or log) is showing
   const [saveNotice, setSaveNotice] = useState(null); // { kind: 'success' | 'error', message }
+  const [importReview, setImportReview] = useState(null); // { counts, data, fileName, onSuccess } pending confirm
+  const [importNotice, setImportNotice] = useState(null); // { kind: 'success' | 'error', message }
+  const importBusyRef = useRef(false);
   const [draftsVersion, setDraftsVersion] = useState(0); // bumped on every draft write so the calendar banner can react
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [footerTick, setFooterTick] = useState(0); // forces the "N min ago" footer text to refresh
@@ -1538,6 +1565,12 @@ const WorkoutTracker = () => {
     return () => clearTimeout(t);
   }, [saveNotice]);
 
+  React.useEffect(() => {
+    if (importNotice?.kind !== 'success') return;
+    const t = setTimeout(() => setImportNotice(null), 8000);
+    return () => clearTimeout(t);
+  }, [importNotice]);
+
   // Drafts that were never committed — the sessions a user would call "lost". Keyed off
   // draftsVersion because localStorage isn't reactive.
   const uncommittedDrafts = useMemo(() => Object.entries(readDrafts())
@@ -2207,74 +2240,112 @@ const WorkoutTracker = () => {
   };
 
 
+  // Version 2.1. trainingMaxes are included so a restore keeps % of TM auto-fill.
+  const currentExportPayload = (exportDate) => buildExportPayload({
+    workoutLogs,
+    blocks,
+    personalRecords,
+    currentBlock,
+    blockMetadata,
+    trainingMaxes,
+  }, exportDate);
+
   const exportData = () => {
-    const data = {
-      workoutLogs,
-      blocks,
-      personalRecords,
-      currentBlock,
-      blockMetadata,
-      // importData already restores trainingMaxes, but export never wrote them — so a restore
-      // silently lost every training max, and with it every % of TM auto-fill in the template.
-      trainingMaxes,
-      exportDate: new Date().toISOString(),
-      version: '2.1'
-    };
-    
-    const jsonString = JSON.stringify(data, null, 2);
-    
+    const jsonString = JSON.stringify(currentExportPayload(new Date().toISOString()), null, 2);
+    const downloaded = downloadJsonFile(jsonString, `workout-tracker-backup-${todayLocalISO()}.json`);
+    if (downloaded) return;
+    navigator.clipboard.writeText(jsonString).then(() => {
+      setImportNotice({ kind: 'success', message: 'Download failed. The backup was copied to the clipboard.' });
+    }).catch(() => {
+      setImportNotice({ kind: 'error', message: 'Could not download or copy the backup.' });
+    });
+  };
+
+  const applyImportedBackup = (data) => {
+    if (Object.prototype.hasOwnProperty.call(data, 'workoutLogs')) setWorkoutLogs(data.workoutLogs);
+    if (Object.prototype.hasOwnProperty.call(data, 'blocks')) setBlocks(data.blocks);
+    if (Object.prototype.hasOwnProperty.call(data, 'blockMetadata')) setBlockMetadata(data.blockMetadata);
+    if (Object.prototype.hasOwnProperty.call(data, 'currentBlock')) setCurrentBlock(data.currentBlock);
+    if (Object.prototype.hasOwnProperty.call(data, 'trainingMaxes')) setTrainingMaxes(data.trainingMaxes);
+    if (Object.prototype.hasOwnProperty.call(data, 'personalRecords')) {
+      setPersonalRecords(data.personalRecords);
+    } else if (data.workoutLogs && typeof data.workoutLogs === 'object') {
+      // Older exports omitted personal records. Rebuild them from the logs instead of wiping them.
+      setPersonalRecords(migrateHistoricalPRs(data.workoutLogs));
+    }
+    // The week effect writes currentWeek back onto the active cycle. Set it from the file
+    // first so that write is a no-op and the imported metadata stays byte-for-byte.
+    const week = currentWeekFromBackup(data);
+    if (week) setCurrentWeek(week);
+    if (user?.id) markSyncPending(user.id);
+  };
+
+  const confirmImport = () => {
+    if (!importReview || importBusyRef.current) return;
+    importBusyRef.current = true;
     try {
-      const blob = new Blob([jsonString], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `workout-tracker-backup-${todayLocalISO()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (error) {
-      navigator.clipboard.writeText(jsonString).then(() => {
-        alert('Data copied to clipboard!');
-      }).catch(() => {
-        prompt('Copy this data:', jsonString);
-      });
+      const backup = currentExportPayload(new Date().toISOString());
+      const jsonString = JSON.stringify(backup, null, 2);
+      let stored = false;
+      try {
+        localStorage.setItem(PRE_IMPORT_BACKUP_KEY, jsonString);
+        stored = true;
+      } catch { /* quota: the download below is the other copy */ }
+      const downloaded = downloadJsonFile(jsonString, `workout-tracker-pre-import-${todayLocalISO()}.json`);
+      if (!stored && !downloaded) {
+        setImportNotice({
+          kind: 'error',
+          message: 'Import cancelled because the current data could not be backed up.',
+        });
+        return;
+      }
+      applyImportedBackup(importReview.data);
+      const done = importReview.onSuccess;
+      setImportReview(null);
+      const where = stored && downloaded
+        ? 'A copy of your previous data was downloaded and kept in this browser.'
+        : stored
+          ? 'A copy of your previous data was kept in this browser.'
+          : 'A copy of your previous data was downloaded.';
+      setImportNotice({ kind: 'success', message: `Backup imported. ${where}` });
+      if (done) done();
+    } finally {
+      importBusyRef.current = false;
     }
   };
 
   const importData = (event, onSuccess) => {
-    const file = event.target.files[0];
+    const input = event.target;
+    const file = input.files && input.files[0];
+    if (input) input.value = '';
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = (e) => {
+      setImportReview(null);
+      const text = String(e.target?.result ?? '').replace(/^\uFEFF/, '');
+      let data;
       try {
-        const data = JSON.parse(e.target.result);
-        if (!data || typeof data !== 'object') {
-          alert('Invalid backup file: not a valid JSON object.');
-          return;
-        }
-        if (data.workoutLogs !== undefined && typeof data.workoutLogs !== 'object') {
-          alert('Invalid backup file: workoutLogs has unexpected format.');
-          return;
-        }
-        if (data.workoutLogs) setWorkoutLogs(data.workoutLogs);
-        if (data.blocks) setBlocks(data.blocks);
-        if (data.currentBlock) setCurrentBlock(data.currentBlock);
-        if (data.blockMetadata) setBlockMetadata(data.blockMetadata);
-        if (data.trainingMaxes && typeof data.trainingMaxes === 'object') setTrainingMaxes(data.trainingMaxes);
-        if (data.personalRecords) {
-          setPersonalRecords(data.personalRecords);
-        } else if (data.workoutLogs) {
-          // Backward compatibility: recalculate PRs for old exports
-          const migratedPRs = migrateHistoricalPRs(data.workoutLogs);
-          setPersonalRecords(migratedPRs);
-        }
-        alert('Data imported successfully!');
-        if (onSuccess) onSuccess();
-      } catch (error) {
-        alert('Error importing data: ' + error.message);
+        data = JSON.parse(text);
+      } catch {
+        setImportNotice({ kind: 'error', message: 'Could not read that file as JSON.' });
+        return;
       }
+      const result = validateBackup(data);
+      if (!result.ok) {
+        setImportNotice({ kind: 'error', message: result.error });
+        return;
+      }
+      setImportNotice(null);
+      setImportReview({
+        counts: result.counts,
+        data,
+        fileName: file.name,
+        onSuccess,
+      });
+    };
+    reader.onerror = () => {
+      setImportNotice({ kind: 'error', message: 'Could not read that file.' });
     };
     reader.readAsText(file);
   };
@@ -3321,11 +3392,19 @@ const WorkoutTracker = () => {
       getTrainingMaxes: () => trainingMaxes,
       getWorkoutLogs: () => workoutLogs,
       getBlockMetadata: () => blockMetadata,
+      getBlocks: () => blocks,
+      getPersonalRecords: () => personalRecords,
+      getCurrentBlock: () => currentBlock,
+      getCurrentWeek: () => currentWeek,
+      getExportPayload: () => currentExportPayload(new Date().toISOString()),
+      readPreImportBackup: () => {
+        try { return localStorage.getItem(PRE_IMPORT_BACKUP_KEY); } catch { return null; }
+      },
       getSessionTimer: () => sessionTimer,
       getExercises: () => exercises,
       readDrafts,
     };
-  }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, mergeExercises, loadDayIntoLogView]);
+  }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, blocks, personalRecords, currentBlock, currentWeek, mergeExercises, loadDayIntoLogView]);
 
   // Best available fill for a set's empty fields when it's marked complete: the previous set in
   // this exercise, then the template target/%TM, then the matching set from the last session.
@@ -4773,12 +4852,9 @@ const WorkoutTracker = () => {
                 Import Backup
                 <input
                   type="file"
-                  accept="application/json"
+                  accept="application/json,.json"
                   className="hidden"
-                  onChange={(e) => {
-                    importData(e);
-                    e.target.value = '';
-                  }}
+                  onChange={(e) => importData(e)}
                 />
               </label>
               <button
@@ -6379,6 +6455,31 @@ const WorkoutTracker = () => {
 
       {/* Save outcome. Success auto-clears; an error stays until dismissed — a failed save is
           exactly the case where a toast that disappears would leave the user thinking it worked. */}
+      {importNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md" data-testid="import-notice">
+          <div
+            role={importNotice.kind === 'error' ? 'alert' : 'status'}
+            className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
+              importNotice.kind === 'success'
+                ? 'bg-emerald-950/95 border-emerald-700 text-emerald-200'
+                : 'bg-red-950/95 border-red-700 text-red-200'
+            }`}
+          >
+            {importNotice.kind === 'success'
+              ? <Check className="w-5 h-5 shrink-0 mt-0.5" />
+              : <X className="w-5 h-5 shrink-0 mt-0.5" />}
+            <span className="text-sm flex-1">{importNotice.message}</span>
+            <button
+              onClick={() => setImportNotice(null)}
+              className="shrink-0 text-current opacity-60 hover:opacity-100"
+              title="Dismiss"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {saveNotice && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md">
           <div className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
@@ -7027,6 +7128,45 @@ const WorkoutTracker = () => {
         </div>
       )}
 
+      {importReview && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[55] p-4" data-testid="import-review">
+          <div
+            role="dialog"
+            aria-labelledby="import-review-title"
+            className="bg-gray-800 border border-gray-700 rounded-xl p-6 max-w-lg w-full max-h-[90vh] overflow-y-auto"
+          >
+            <ModalHeader title={<span id="import-review-title">Import backup</span>} onClose={() => setImportReview(null)} />
+            <p className="text-sm text-gray-400 mb-4">
+              This replaces your current data with the file below. A backup of what you have now is saved first.
+            </p>
+            <p className="text-xs text-gray-500 mb-3 break-all">{importReview.fileName}</p>
+            <ul className="text-sm text-gray-100 space-y-1 mb-5 list-disc pl-5">
+              {importReview.counts.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setImportReview(null)}
+                className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg text-sm"
+                data-testid="import-cancel"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmImport}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium"
+                data-testid="import-confirm"
+              >
+                Import backup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* First-Run Onboarding Modal */}
       {showOnboarding && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
@@ -7077,7 +7217,7 @@ const WorkoutTracker = () => {
                 </div>
                 <input
                   type="file"
-                  accept=".json"
+                  accept="application/json,.json"
                   className="hidden"
                   onChange={(e) => {
                     importData(e, () => {
