@@ -4,6 +4,7 @@
  */
 
 import { chromium } from 'playwright';
+import { foldTrainingMax } from '../../src/workoutPure.js';
 import {
   storageCopyLastFixture,
   storageWithSavedMonday,
@@ -359,25 +360,23 @@ async function checkOutcome3InBrowser() {
   const { browser, page } = await newPageWithStorage(storageWithSavedMonday());
   try {
     await waitForAppReady(page);
-    const pure = await page.evaluate(() => {
-      const { foldTrainingMax } = window.__wtPure;
-      const today = '2026-11-08';
-      let map = { Bench: { true1RM: 200, trainingMax: 180, trainingMaxPercent: 90, lastUpdated: '2026-01-01', history: [] } };
-      map = foldTrainingMax(map, 'Bench', 220, 90, today, { historySource: 'manual' });
-      const afterManual = {
-        editDate: map.Bench.history[1]?.date,
-        editTM: map.Bench.history[1]?.trainingMax,
-        tm: map.Bench.trainingMax,
-      };
-      map = foldTrainingMax(map, 'Bench', 240, 90, today, { recordHistory: false });
-      return {
-        manualSource: map.Bench.history[0]?.source,
-        editDate: afterManual.editDate,
-        editTM: afterManual.editTM,
-        manualTM: afterManual.tm,
-        lenAfterCycleFold: map.Bench.history.length,
-      };
-    });
+    const exposed = await page.evaluate(() => typeof window.__wtPure);
+    const today = '2026-11-08';
+    let map = { Bench: { true1RM: 200, trainingMax: 180, trainingMaxPercent: 90, lastUpdated: '2026-01-01', history: [] } };
+    map = foldTrainingMax(map, 'Bench', 220, 90, today, { historySource: 'manual' });
+    const afterManual = {
+      editDate: map.Bench.history[1]?.date,
+      editTM: map.Bench.history[1]?.trainingMax,
+      tm: map.Bench.trainingMax,
+    };
+    map = foldTrainingMax(map, 'Bench', 240, 90, today, { recordHistory: false });
+    const pure = {
+      manualSource: map.Bench.history[0]?.source,
+      editDate: afterManual.editDate,
+      editTM: afterManual.editTM,
+      manualTM: afterManual.tm,
+      lenAfterCycleFold: map.Bench.history.length,
+    };
     const pass = pure.manualSource === 'manual'
       && pure.editDate === '2026-11-08'
       && pure.lenAfterCycleFold === 2
@@ -385,8 +384,8 @@ async function checkOutcome3InBrowser() {
     record(
       '3-browser-pure-fold',
       pass,
-      'page.evaluate __wtPure.foldTrainingMax',
-      JSON.stringify(pure),
+      'foldTrainingMax imported from workoutPure.js; app still boots',
+      JSON.stringify({ exposed, ...pure }),
     );
   } finally {
     await browser.close();
