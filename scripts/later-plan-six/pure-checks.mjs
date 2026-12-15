@@ -1,16 +1,4 @@
-import { foldTrainingMax, roundToNearest2_5, deriveTrainingMax } from '../../src/workoutPure.js';
-
-const prescriptionForWeek = (ex, week) => {
-  if (!ex) return { sets: null, reps: null, pct: null, label: null };
-  const weekOverride = (ex.weeklyProgression || []).find(w => w.week === week) ?? null;
-  const sets = weekOverride?.sets ?? ex.sets;
-  const reps = weekOverride?.reps ?? ex.reps;
-  const pct = weekOverride?.percentage ?? ex.percentage;
-  let label = null;
-  if (sets && reps) label = `${sets}×${reps}`;
-  if (pct) label = label ? `${label} @ ${pct}%` : `${pct}% TM`;
-  return { sets, reps, pct, label };
-};
+import { foldTrainingMax, roundToNearest2_5, deriveTrainingMax, prescriptionForWeek } from '../../src/workoutPure.js';
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -65,6 +53,20 @@ run('outcome-4 rounded load preview math', () => {
   const w = roundToNearest2_5(tm * pct / 100);
   assert(w === 150, `expected 150 got ${w}`);
   return `230 @ 65% => ${w} lb`;
+});
+
+run('golden training-max wave loads', () => {
+  const tm = deriveTrainingMax(367, 90);
+  const bench76 = roundToNearest2_5(tm * 76 / 100);
+  const incline76 = roundToNearest2_5(105 * 76 / 100);
+  const legPress76 = roundToNearest2_5(775 * 76 / 100);
+  const bench72 = roundToNearest2_5(tm * 72 / 100);
+  assert(tm === 330, `TM from 367 @ 90% expected 330, got ${tm}`);
+  assert(bench76 === 250, `bench 76% expected 250, got ${bench76}`);
+  assert(incline76 === 80, `incline TM 105 @ 76% expected 80, got ${incline76}`);
+  assert(legPress76 === 590, `leg press TM 775 @ 76% expected 590, got ${legPress76}`);
+  assert(bench72 === 237.5, `bench 72% expected 237.5, got ${bench72}`);
+  return `TM ${tm}; 76% bench ${bench76}, incline ${incline76}, leg press ${legPress76}; 72% bench ${bench72}`;
 });
 
 run('outcome-6 prescriptionForWeek week override', () => {
