@@ -12,6 +12,14 @@ import {
   exercisesForDayCard,
   durationSecondsForLog,
   sessionClockAction,
+  DEFAULT_TM_PERCENT,
+  performedSets,
+  prescriptionForWeek,
+  cycleIncrementFor,
+  estimate1RM,
+  buildAutoTrainingMaxes,
+  exerciseSimilarity,
+  findSimilarExercise,
 } from './workoutPure.js';
 import {
   PRE_IMPORT_BACKUP_KEY,
@@ -19,11 +27,6 @@ import {
   currentWeekFromBackup,
   validateBackup,
 } from './backupImport.js';
-
-const DEFAULT_TM_PERCENT = 90;
-
-// Epley is only reliable in low rep ranges; above this a set produces no e1RM estimate at all.
-const E1RM_MAX_REPS = 12;
 
 // All days the Calendar/Template can show, and their display labels.
 const ALL_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
@@ -192,83 +195,6 @@ const resolveStartWeek = (blockNum, logs, template, storedWeek, blockWeeks) => {
   return Math.min(Math.max(1, week), cap);
 };
 
-// --- Exercise-name normalization & similarity (for duplicate detection) ---
-// Common gym abbreviations expanded so "DB Bench Press" matches "Dumbbell Bench Press".
-const EXERCISE_ABBREV = {
-  db: 'dumbbell', dbs: 'dumbbell', bb: 'barbell', kb: 'kettlebell',
-  ohp: 'overhead press', rdl: 'romanian deadlift', sldl: 'stiff leg deadlift',
-  bp: 'bench press', dl: 'deadlift', sq: 'squat', cg: 'close grip',
-  ez: 'ez bar', bw: 'bodyweight', ext: 'extension', exts: 'extension',
-  incl: 'incline', lat: 'lateral', lats: 'lateral', pulldown: 'pull down',
-  ohd: 'overhead',
-};
-// Words that add no distinguishing meaning when comparing names.
-const EXERCISE_STOP_WORDS = new Set(['the', 'a', 'with', 'and', 'of']);
-
-// Reduce a name to a set of comparable, order-independent tokens.
-const normalizeExerciseTokens = (name) => {
-  const cleaned = String(name || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ');
-  const tokens = [];
-  cleaned.split(/\s+/).filter(Boolean).forEach((word) => {
-    const expanded = EXERCISE_ABBREV[word] || word;
-    expanded.split(' ').forEach((t) => {
-      if (!t || EXERCISE_STOP_WORDS.has(t)) return;
-      // Crude singularization so "curls" === "curl".
-      const singular = t.length > 3 && t.endsWith('s') ? t.slice(0, -1) : t;
-      tokens.push(singular);
-    });
-  });
-  return tokens;
-};
-
-// Jaccard similarity over normalized token sets. 1 = identical meaning, 0 = nothing shared.
-const exerciseSimilarity = (a, b) => {
-  const sa = new Set(normalizeExerciseTokens(a));
-  const sb = new Set(normalizeExerciseTokens(b));
-  if (sa.size === 0 || sb.size === 0) return 0;
-  let inter = 0;
-  sa.forEach((t) => { if (sb.has(t)) inter++; });
-  return inter / (sa.size + sb.size - inter);
-};
-
-// Best existing name similar to `name` but not spelled identically. Returns { name, score } or null.
-const findSimilarExercise = (name, candidates, threshold = 0.6) => {
-  const target = String(name || '').toLowerCase().trim();
-  if (!target) return null;
-  let best = null;
-  candidates.forEach((candidate) => {
-    if (!candidate) return;
-    if (candidate.toLowerCase().trim() === target) return; // identical spelling — not a "duplicate variation"
-    const score = exerciseSimilarity(name, candidate);
-    if (score >= threshold && (!best || score > best.score)) {
-      best = { name: candidate, score };
-    }
-  });
-  return best;
-};
-
-// A set counts unless it's explicitly excluded. Warmups never count. Completion only filters
-// once the user has actually used it on this exercise — so older logs, where nothing was ever
-// marked complete, still count in full.
-const performedSets = (exercise) => {
-  const sets = exercise?.sets || [];
-  const anyCompleted = sets.some(s => s.completed);
-  return sets.filter(s => !s.warmup && (!anyCompleted || s.completed));
-};
-
-// Sets/reps/% for a template exercise on a given week (weeklyProgression overrides base fields).
-const prescriptionForWeek = (ex, week) => {
-  if (!ex) return { sets: null, reps: null, pct: null, label: null };
-  const weekOverride = (ex.weeklyProgression || []).find(w => w.week === week) ?? null;
-  const sets = weekOverride?.sets ?? ex.sets;
-  const reps = weekOverride?.reps ?? ex.reps;
-  const pct = weekOverride?.percentage ?? ex.percentage;
-  let label = null;
-  if (sets && reps) label = `${sets}×${reps}`;
-  if (pct) label = label ? `${label} @ ${pct}%` : `${pct}% TM`;
-  return { sets, reps, pct, label };
-};
-
 // Sign-up stays closed unless this build was given the exact string "true".
 // Unset, empty, and every other value keep the public site sign-in only.
 const isSignupAllowed = () => import.meta.env.VITE_ALLOW_SIGNUP === 'true';
@@ -296,16 +222,6 @@ if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
   };
 }
 
-// Standard cycle increment for an exercise that produced no new e1RM. Lower body moves in bigger
-// jumps than upper body -- the usual 5/3/1 convention. Matched against normalized tokens so
-// "BB Squats" and "rdl" (-> romanian deadlift) both classify.
-const LOWER_BODY_KEYWORDS = new Set([
-  'squat', 'deadlift', 'lunge', 'thrust', 'calf', 'calve', 'leg', 'hamstring',
-  'glute', 'hip', 'step', 'morning'
-]);
-const cycleIncrementFor = (name) =>
-  normalizeExerciseTokens(name).some(t => LOWER_BODY_KEYWORDS.has(t)) ? 10 : 5;
-
 // The TM values a cycle is run at, stored on blockMetadata so past cycles keep their own numbers.
 // `history` is deliberately dropped: a snapshot is a point-in-time record, not a log.
 const snapshotTrainingMaxes = (tmMap) =>
@@ -313,93 +229,6 @@ const snapshotTrainingMaxes = (tmMap) =>
     acc[name] = { true1RM: tm.true1RM, trainingMax: tm.trainingMax, trainingMaxPercent: tm.trainingMaxPercent };
     return acc;
   }, {});
-
-// Estimate 1RM via Epley formula: 1RM = weight × (1 + reps/30).
-// Returns 0 if reps > E1RM_MAX_REPS (formula unreliable at high reps) or inputs invalid.
-const estimate1RM = (weight, reps) => {
-  if (!weight || !reps || reps < 1) return 0;
-  if (reps > E1RM_MAX_REPS) return 0;
-  return Math.round(parseFloat(weight) * (1 + parseFloat(reps) / 30));
-};
-
-// Fuzzy matching alone says "Bench Press" ~ "Dumbbell Bench Press" (Jaccard 0.67). Fine for a
-// suggestion the user confirms, wrong for a silent write — a barbell 1RM would raise the dumbbell TM.
-// The auto path therefore also requires the same equipment tokens (none counts as its own kind).
-const EQUIPMENT_TOKENS = new Set(['dumbbell', 'barbell', 'kettlebell', 'cable', 'machine', 'smith', 'band', 'ez', 'trap', 'landmine']);
-const sameEquipment = (a, b) => {
-  const eq = (n) => normalizeExerciseTokens(n).filter(t => EQUIPMENT_TOKENS.has(t)).sort().join(' ');
-  return eq(a) === eq(b);
-};
-
-// Give every logged strength exercise a TM (auto-create), and let auto TMs follow new e1RMs
-// (auto-raise). TMs without `auto: true` are the user's and are never touched here. Returns
-// { map, changed }; `map` is the ORIGINAL tmMap reference when nothing changed, which is what
-// keeps the effect that calls this from looping.
-const buildAutoTrainingMaxes = (logs, tmMap, today) => {
-  // Best e1RM per spelling, plus how often it was logged so the most-used spelling claims the key.
-  const groups = {};
-  Object.values(logs || {}).forEach(log => {
-    (log.exercises || []).forEach(ex => {
-      if ((ex.type || 'strength') !== 'strength' || !ex.name) return;
-      const k = ex.name.toLowerCase().trim();
-      if (!k) return;
-      if (!groups[k]) groups[k] = { name: ex.name.trim(), tmLink: null, sessions: 0, best: 0 };
-      if (ex.tmLink && !groups[k].tmLink) groups[k].tmLink = ex.tmLink;
-      groups[k].sessions += 1;
-      performedSets(ex).forEach(set => {
-        const e1rm = estimate1RM(set.weight, set.reps);
-        if (e1rm > groups[k].best) groups[k].best = e1rm;
-      });
-    });
-  });
-
-  const map = { ...tmMap };
-  const createdNow = new Set();
-  const changed = [];
-
-  Object.values(groups)
-    .filter(g => g.best > 0)
-    .sort((a, b) => b.sessions - a.sessions)
-    .forEach(group => {
-      // Resolve against the map as it's being built, so "DB Bench" lands on the
-      // "Dumbbell Bench Press" TM created a moment ago instead of becoming a second one.
-      const keys = Object.keys(map);
-      const lower = group.name.toLowerCase();
-      const key = (group.tmLink && keys.includes(group.tmLink) && group.tmLink)
-        || keys.find(k => k === group.name)
-        || keys.find(k => k.toLowerCase().trim() === lower)
-        || findSimilarExercise(group.name, keys.filter(k => sameEquipment(k, group.name)))?.name
-        || null;
-
-      if (!key) {
-        map[group.name] = {
-          true1RM: group.best,
-          trainingMaxPercent: DEFAULT_TM_PERCENT,
-          trainingMax: deriveTrainingMax(group.best, DEFAULT_TM_PERCENT),
-          lastUpdated: today,
-          history: [],
-          auto: true
-        };
-        createdNow.add(group.name);
-        changed.push({ name: group.name, isNew: true, true1RM: group.best });
-        return;
-      }
-
-      const existing = map[key];
-      if (!existing?.auto || group.best <= existing.true1RM) return;
-      if (createdNow.has(key)) {
-        // A second spelling of a TM made in this same pass: just take the better number. Folding
-        // would push a same-day history entry and show a bogus "+X lb since today" delta.
-        map[key] = { ...existing, true1RM: group.best, trainingMax: deriveTrainingMax(group.best, existing.trainingMaxPercent) };
-      } else {
-        const folded = foldTrainingMax(map, key, group.best, existing.trainingMaxPercent, today, { historySource: 'auto' })[key];
-        map[key] = { ...folded, auto: true }; // foldTrainingMax writes a fresh entry without the flag
-      }
-      changed.push({ name: key, isNew: false, true1RM: group.best });
-    });
-
-  return { map: changed.length === 0 ? tmMap : map, changed };
-};
 
 function ExerciseTypeBadge({ type }) {
   const styles = {
@@ -1891,9 +1720,9 @@ const WorkoutTracker = () => {
   };
 
   // Personal Records Functions
-  const calculateEstimated1RM = estimate1RM; // module-level so buildAutoTrainingMaxes can use it
+  const calculateEstimated1RM = estimate1RM;
 
-  // Training Max utility functions. roundToNearest2_5 / deriveTrainingMax are module-level (pure).
+  // Training Max utility functions. roundToNearest2_5 / deriveTrainingMax live in workoutPure.js.
 
   // Resolve a TM by exact key, then case-insensitively -- a template exercise spelled "bench press"
   // must still find the "Bench Press" TM, or its % of TM silently auto-fills nothing.
