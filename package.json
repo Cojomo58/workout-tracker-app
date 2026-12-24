@@ -18,7 +18,8 @@
     "check:three-fixes": "node scripts/three-fixes/pure-checks.mjs",
     "check:three-fixes:e2e": "node scripts/three-fixes/e2e.mjs",
     "check:week-prefill": "node scripts/week-prefill/pure-checks.mjs",
-    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill"
+    "check:performed-sets": "node scripts/performed-sets/pure-checks.mjs",
+    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
