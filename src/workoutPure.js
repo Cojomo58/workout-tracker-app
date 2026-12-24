@@ -160,12 +160,12 @@ export const findSimilarExercise = (name, candidates, threshold = 0.6) => {
 };
 
 // A set counts unless it's explicitly excluded. Warmups never count. Completion only filters
-// once the user has actually used it on this exercise — so older logs, where nothing was ever
-// marked complete, still count in full.
+// once a working set has been marked complete, so older logs (nothing checked) still count in
+// full, and checking only a warmup does not drop the working sets.
 export const performedSets = (exercise) => {
   const sets = exercise?.sets || [];
-  const anyCompleted = sets.some(s => s.completed);
-  return sets.filter(s => !s.warmup && (!anyCompleted || s.completed));
+  const anyWorkingCompleted = sets.some(s => s.completed && !s.warmup);
+  return sets.filter(s => !s.warmup && (!anyWorkingCompleted || s.completed));
 };
 
 // Sets/reps/% for a template exercise on a given week (weeklyProgression overrides base fields).
