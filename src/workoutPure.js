@@ -419,3 +419,200 @@ export const buildAutoTrainingMaxes = (logs, tmMap, today) => {
 
   return { map: changed.length === 0 ? tmMap : map, changed };
 };
+
+export const VALID_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+
+// Today's LOCAL calendar date as YYYY-MM-DD (avoids UTC off-by-one shifts west of Greenwich).
+export const todayLocalISO = (now = new Date()) =>
+  `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+// Split a workout log/draft key back into its parts. Returns null for malformed keys or days.
+export const parseLogKey = (key) => {
+  const m = /^block(\d+)-week(\d+)-(\w+)$/.exec(key || '');
+  if (!m || !VALID_DAYS.includes(m[3])) return null;
+  return { block: parseInt(m[1], 10), week: parseInt(m[2], 10), day: m[3] };
+};
+
+// Earliest workout date recorded in a block, used to seed a missing metadata entry.
+export const earliestDateForBlock = (logs, blockNum) => Object.entries(logs || {})
+  .filter(([k]) => k.startsWith(`block${blockNum}-`))
+  .map(([, v]) => v?.date)
+  .filter(Boolean)
+  .sort()[0] || null;
+
+// Training slot immediately after the most recently saved workout in a cycle.
+export const getNextUpSlot = (blockNum, logs, template = {}, allDays = VALID_DAYS) => {
+  const planned = allDays.filter((d) => template[d]?.exercises?.length > 0);
+  const search = planned.length > 0 ? planned : allDays;
+  const hasLog = (w, d) => !!logs?.[`block${blockNum}-week${w}-${d}`];
+  const pattern = new RegExp(`^block${blockNum}-week(\\d+)-(\\w+)$`);
+
+  const logged = Object.keys(logs || {})
+    .map((k) => {
+      const m = pattern.exec(k);
+      if (!m || !allDays.includes(m[2])) return null;
+      return { week: parseInt(m[1], 10), day: m[2] };
+    })
+    .filter(Boolean);
+
+  if (logged.length === 0) return { week: 1, day: search[0] };
+
+  const lastWeek = Math.max(...logged.map((e) => e.week));
+  const lastDayIdx = Math.max(
+    ...logged.filter((e) => e.week === lastWeek).map((e) => allDays.indexOf(e.day))
+  );
+
+  // Cap scan at 4 weeks out so a fully-logged cycle cannot spin.
+  for (let w = lastWeek; w <= lastWeek + 4; w++) {
+    for (const d of search) {
+      if (w === lastWeek && allDays.indexOf(d) <= lastDayIdx) continue;
+      if (!hasLog(w, d)) return { week: w, day: d };
+    }
+  }
+  return { week: lastWeek + 1, day: search[0] };
+};
+
+// Opening week for a cycle. Stored week wins only when the block has no logs yet.
+export const resolveStartWeek = (blockNum, logs, template, storedWeek, blockWeeks, allDays = VALID_DAYS) => {
+  const next = getNextUpSlot(blockNum, logs, template, allDays).week;
+  const stored = parseInt(storedWeek, 10);
+  const hasLogs = Object.keys(logs || {}).some((k) => k.startsWith(`block${blockNum}-`));
+  const week = (!hasLogs && Number.isFinite(stored) && stored >= 1) ? Math.max(stored, next) : next;
+  const cap = Math.max(1, parseInt(blockWeeks, 10) || 4, next);
+  return Math.min(Math.max(1, week), cap);
+};
+
+// Short unit label for cardio distance and pace badges.
+export const paceUnitLabel = (unit) => {
+  if (unit === 'km') return 'km';
+  if (unit === 'meters') return 'm';
+  return 'mi';
+};
+
+// Convert cardio distance to miles for cross-unit PR comparisons.
+export const distanceToMiles = (distance, unit = 'miles') => {
+  const d = parseFloat(distance);
+  if (!Number.isFinite(d) || d <= 0) return 0;
+  if (unit === 'km') return d / 1.609344;
+  if (unit === 'meters') return d / 1609.344;
+  return d;
+};
+
+// Single-pass map of lowercase exercise name -> most recent logged entry (excluding one logKey).
+export const buildPreviousSessionMap = (workoutLogs, excludeLogKey = null) => {
+  const map = new Map();
+  Object.entries(workoutLogs || {}).forEach(([key, log]) => {
+    if (excludeLogKey && key === excludeLogKey) return;
+    if (!log?.date || !Array.isArray(log.exercises)) return;
+    const ts = parseLocalDate(log.date)?.getTime() || 0;
+    log.exercises.forEach((ex) => {
+      const k = String(ex?.name || '').toLowerCase().trim();
+      if (!k) return;
+      const existing = map.get(k);
+      if (!existing || ts > existing._ts) {
+        map.set(k, {
+          date: log.date,
+          sets: ex.sets,
+          notes: ex.notes,
+          type: ex.type || 'strength',
+          rounds: ex.rounds,
+          logKey: key,
+          _ts: ts,
+        });
+      }
+    });
+  });
+  return map;
+};
+
+// Relabel plans (both exercise name and tmLink) and trainingMaxSnapshot entries when renaming/merging.
+export const relabelBlockMetadata = (blockMetadata, sources, toName) => {
+  let touched = false;
+  const updated = { ...(blockMetadata || {}) };
+  Object.entries(updated).forEach(([blockKey, meta]) => {
+    if (!meta) return;
+    let nextMeta = meta;
+    if (meta.plans) {
+      let plansChanged = false;
+      const newPlans = {};
+      Object.entries(meta.plans).forEach(([pk, plan]) => {
+        let exChanged = false;
+        const nextExercises = (plan.exercises || []).map((ex) => {
+          const renameName = sources.has(ex.name);
+          const renameLink = sources.has(ex.tmLink);
+          if (!renameName && !renameLink) return ex;
+          exChanged = true;
+          return {
+            ...ex,
+            ...(renameName ? { name: toName } : {}),
+            ...(renameLink ? { tmLink: toName } : {}),
+          };
+        });
+        if (exChanged) {
+          plansChanged = true;
+          newPlans[pk] = { ...plan, exercises: nextExercises };
+        } else {
+          newPlans[pk] = plan;
+        }
+      });
+      if (plansChanged) nextMeta = { ...nextMeta, plans: newPlans };
+    }
+    if (meta.trainingMaxSnapshot) {
+      let snapChanged = false;
+      const newSnap = { ...meta.trainingMaxSnapshot };
+      sources.forEach((src) => {
+        if (!newSnap[src]) return;
+        snapChanged = true;
+        const existingTarget = newSnap[toName];
+        if (!existingTarget || Number(newSnap[src].true1RM || 0) > Number(existingTarget.true1RM || 0)) {
+          newSnap[toName] = { ...newSnap[src] };
+        }
+        delete newSnap[src];
+      });
+      if (snapChanged) nextMeta = { ...nextMeta, trainingMaxSnapshot: newSnap };
+    }
+    if (nextMeta !== meta) {
+      touched = true;
+      updated[blockKey] = nextMeta;
+    }
+  });
+  return touched ? updated : blockMetadata;
+};
+
+// Cascade-remove a deleted exercise from plans and TM snapshots in blockMetadata.
+export const removeExerciseFromBlockMetadata = (blockMetadata, name) => {
+  let touched = false;
+  const updated = { ...(blockMetadata || {}) };
+  Object.entries(updated).forEach(([blockKey, meta]) => {
+    if (!meta) return;
+    let nextMeta = meta;
+    if (meta.plans) {
+      let plansChanged = false;
+      const newPlans = {};
+      Object.entries(meta.plans).forEach(([pk, plan]) => {
+        const list = plan.exercises || [];
+        const filtered = list
+          .filter((ex) => ex.name !== name)
+          .map((ex) => (ex.tmLink === name ? { ...ex, tmLink: undefined } : ex));
+        const linkCleared = filtered.some((ex, i) => ex !== list[i]);
+        if (filtered.length !== list.length || linkCleared) {
+          plansChanged = true;
+          newPlans[pk] = { ...plan, exercises: filtered };
+        } else {
+          newPlans[pk] = plan;
+        }
+      });
+      if (plansChanged) nextMeta = { ...nextMeta, plans: newPlans };
+    }
+    if (meta.trainingMaxSnapshot?.[name]) {
+      const newSnap = { ...meta.trainingMaxSnapshot };
+      delete newSnap[name];
+      nextMeta = { ...nextMeta, trainingMaxSnapshot: newSnap };
+    }
+    if (nextMeta !== meta) {
+      touched = true;
+      updated[blockKey] = nextMeta;
+    }
+  });
+  return touched ? updated : blockMetadata;
+};

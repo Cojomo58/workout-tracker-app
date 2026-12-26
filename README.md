@@ -79,7 +79,8 @@ Open `http://localhost:5173/workout-tracker-app/`.
 
 | Command | What It Runs |
 | --- | --- |
-| `npm run check:pure` | All 7 pure domain suites (`later-plan-six`, `three-fixes`, `week-prefill`, `performed-sets`, `backup-import`, `sync-status`, `round2`) |
+| `npm run check:pure` | All 8 pure domain suites (`later-plan-six`, `three-fixes`, `week-prefill`, `performed-sets`, `backup-import`, `sync-status`, `round2`, `round3`) |
+| `npm run verify:round3` | Pure + Playwright E2E for lazy `TemplateView`, immediate draft flush on lock, PR-save draft race guard, older-cycle draft guard, cardio meters pace unit, and Escape dialog dismissal |
 | `npm run verify:round2` | Pure + Playwright E2E for lazy `ProgressView`, Fuse.js fuzzy search, Escape modal dismissal, PR engine parity, and corrupt localStorage recovery |
 | `npm run verify:three-fixes` | Pure + Playwright E2E for calendar names, paused/resumed lock-safe session clock, calendar plan isolation, and bodyweight PRs |
 | `npm run verify:later-plan-six` | Pure + Playwright E2E for copy-last notes, real calendar week navigation on plans, template TM flags, rollover preview, and merges |
@@ -112,7 +113,7 @@ Playwright browser tests require Chromium installed once (`npx playwright instal
 This app deploys exclusively to **GitHub Pages** via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
 1. Every pull request targeting `main` runs [`.github/workflows/pr-check.yml`](.github/workflows/pr-check.yml): `npm ci`, `npm run check:pure`, `npm audit` report, and `npm run build`.
-2. Every push to `main` builds `dist/` with `base: '/workout-tracker-app/'`, injects optional repository variables (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`), uploads the Pages artifact, and deploys to [https://cojomo58.github.io/workout-tracker-app/](https://cojomo58.github.io/workout-tracker-app/).
+2. Every push to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): `npm run check:pure`, builds `dist/` with `base: '/workout-tracker-app/'`, injects optional repository variables (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`), uploads the Pages artifact, and deploys to [https://cojomo58.github.io/workout-tracker-app/](https://cojomo58.github.io/workout-tracker-app/).
 
 ## Project Structure
 
@@ -123,12 +124,15 @@ workout-tracker-app/
 ├── public/                # Web manifest and PWA icons
 ├── scripts/               # Pure unit checks, Playwright E2E suites, shared test-server helper, RLS check
 ├── src/
-│   ├── App.jsx            # Main application UI and state
+│   ├── App.jsx            # Main application shell, log view, state, and sync orchestration
 │   ├── components/
-│   │   ├── ProgressView.jsx # Lazy-loaded Progress tab (Recharts, fuzzy search, TM & cleanup panels)
-│   │   └── SharedUI.jsx   # Shared badges, modal header, steppers, rest timer bar, sync chip
-│   ├── prEngine.js        # Pure PR evaluation/migration, history, volume, pace, and TM lookup helpers
-│   ├── workoutPure.js     # Pure TM, e1RM, session clock, prescription, and similarity helpers
+│   │   ├── CalendarView.jsx  # Calendar tab (cycle header, week nav, uncommitted drafts, day cards)
+│   │   ├── TemplateView.jsx  # Lazy-loaded Template editor tab (block settings, waves, backup/reset)
+│   │   ├── ProgressView.jsx  # Lazy-loaded Progress tab (Recharts, fuzzy search, TM & cleanup panels)
+│   │   ├── WorkoutModals.jsx # Exit, PR celebration, TM suggestion, rollover, TM, auth, import, onboarding modals
+│   │   └── SharedUI.jsx      # Badges, modal header, steppers, self-ticking clocks/rest bar, draft status, sync chip
+│   ├── prEngine.js        # Pure PR evaluation/migration (cross-unit cardio), history, volume, pace, and TM lookup
+│   ├── workoutPure.js     # Pure TM, e1RM, session clock, date/slot helpers, previous-session map, metadata cascades
 │   ├── prefillWeek.js     # Pure new-week set prefill rules
 │   ├── backupImport.js    # Pure backup v2.1 validation and export payload builder
 │   ├── starterTemplates.js # Day constants, blank block factory, and onboarding starter splits
