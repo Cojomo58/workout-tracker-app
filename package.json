@@ -18,6 +18,7 @@
     "verify:sync-status": "node scripts/sync-status/run.mjs",
     "verify:round2": "node scripts/round2/run.mjs",
     "verify:round3": "node scripts/round3/run.mjs",
+    "verify:round4": "node scripts/round4/run.mjs",
     "check:later-plan-six": "node scripts/later-plan-six/pure-checks.mjs",
     "check:three-fixes": "node scripts/three-fixes/pure-checks.mjs",
     "check:three-fixes:e2e": "node scripts/three-fixes/e2e.mjs",
@@ -27,7 +28,8 @@
     "check:sync-status": "node scripts/sync-status/pure-checks.mjs",
     "check:round2": "node scripts/round2/pure-checks.mjs",
     "check:round3": "node scripts/round3/pure-checks.mjs",
-    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets && npm run check:backup-import && npm run check:sync-status && npm run check:round2 && npm run check:round3"
+    "check:round4": "node scripts/round4/pure-checks.mjs",
+    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets && npm run check:backup-import && npm run check:sync-status && npm run check:round2 && npm run check:round3 && npm run check:round4"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",

@@ -1,9 +1,21 @@
 import React, { useState, useMemo, useCallback, useRef, Suspense } from 'react';
-import { Plus, ChevronDown, ArrowUp, ArrowDown, TrendingUp, Calendar, Save, X, History, Settings, LogIn, LogOut, GripVertical, Timer, Check, RefreshCw } from 'lucide-react';
+import { TrendingUp, Calendar, X, Settings, LogIn, LogOut, Check, RefreshCw } from 'lucide-react';
 import Fuse from 'fuse.js';
 import { supabase } from './supabaseClient';
+import ErrorBoundary, { isChunkLoadError } from './ErrorBoundary.jsx';
 import { isOfflineSyncError, syncChipStatus, syncMarkerFor } from './syncStatus.js';
 import { findTemplateExercise, setsForNewWeek } from './prefillWeek.js';
+import {
+  readWeekMirror,
+  SYNC_PENDING_KEY,
+  readSyncPending,
+  markSyncPending,
+  clearSyncPending,
+  readDrafts,
+  pruneOldDrafts,
+  writeDraftsSafe,
+  downloadJsonFile,
+} from './storage.js';
 import {
   roundToNearest2_5,
   deriveTrainingMax,
@@ -49,8 +61,6 @@ import {
   formatLocalDate,
   parseTimeToSeconds,
   calculatePace,
-  calculateTotalDistance,
-  calculateTotalDuration,
   calculateVolume,
   lookupTrainingMax as lookupTM,
   getPercentageWeight as getPctWeight,
@@ -61,15 +71,9 @@ import {
   getAllExerciseHistoryFromLogs,
 } from './prEngine.js';
 import { ALL_DAYS, DAY_LABELS, createEmptyBlock } from './starterTemplates.js';
-import {
-  SyncStatusChip,
-  ExerciseTypeBadge,
-  NumberField,
-  RestTimerBar,
-  SessionClockDisplay,
-  DraftStatusLabel,
-} from './components/SharedUI.jsx';
+import { SyncStatusChip } from './components/SharedUI.jsx';
 import { CalendarView } from './components/CalendarView.jsx';
+import { LogView } from './components/LogView.jsx';
 import {
   ExitConfirmModal,
   PRCelebrationModal,
@@ -90,34 +94,6 @@ const getNextUpSlot = (blockNum, logs, template = {}) =>
 
 const resolveStartWeek = (blockNum, logs, template, storedWeek, blockWeeks) =>
   resolveStartWeekPure(blockNum, logs, template, storedWeek, blockWeeks, ALL_DAYS);
-
-// Scalar mirror of the active week, so the week survives even if block metadata is lost.
-const readWeekMirror = (blockNum) => {
-  try {
-    const raw = JSON.parse(localStorage.getItem('current-week') || 'null');
-    return raw && raw.block === blockNum ? raw.week : null;
-  } catch { return null; }
-};
-
-// Marker for "this device committed something the cloud hasn't confirmed yet". Set when a
-// logged-in user saves a workout or plan, cleared only after a successful upsert. While it is
-// set, the load path prefers localStorage over the cloud row: otherwise a save whose upload
-// failed (no signal at the gym) is overwritten by the stale cloud copy on the next launch.
-// Value is `${userId}|${timestamp}` so one account's marker never applies to another.
-const SYNC_PENDING_KEY = 'cloud-sync-pending';
-const readSyncPending = () => {
-  try { return localStorage.getItem(SYNC_PENDING_KEY); } catch { return null; }
-};
-const markSyncPending = (userId) => {
-  try { localStorage.setItem(SYNC_PENDING_KEY, `${userId}|${Date.now()}`); } catch { /* ignore */ }
-};
-// Clear only if the marker is still the one that was current when the upload started: a save
-// made while that request was in flight must keep its own marker.
-const clearSyncPending = (token) => {
-  try {
-    if (token && localStorage.getItem(SYNC_PENDING_KEY) === token) localStorage.removeItem(SYNC_PENDING_KEY);
-  } catch { /* ignore */ }
-};
 
 // Sign-up stays closed unless this build was given the exact string "true".
 // Unset, empty, and every other value keep the public site sign-in only.
@@ -148,6 +124,7 @@ if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
     calculateVolume, resolveTMKey, computePRsForExercise, checkPRsForExercise, migrateHistoricalPRs,
     todayLocalISO, parseLogKey, getNextUpSlot, resolveStartWeek, paceUnitLabel, buildPreviousSessionMap,
     relabelBlockMetadata, removeExerciseFromBlockMetadata,
+    isChunkLoadError, pruneOldDrafts,
   };
 }
 
@@ -158,23 +135,6 @@ const snapshotTrainingMaxes = (tmMap) =>
     acc[name] = { true1RM: tm.true1RM, trainingMax: tm.trainingMax, trainingMaxPercent: tm.trainingMaxPercent };
     return acc;
   }, {});
-
-function downloadJsonFile(jsonString, filename) {
-  try {
-    const blob = new Blob([jsonString], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const WorkoutTracker = () => {
   const [view, setView] = useState('calendar');
@@ -202,6 +162,7 @@ const WorkoutTracker = () => {
   const [importReview, setImportReview] = useState(null); // { counts, data, fileName, onSuccess } pending confirm
   const [importNotice, setImportNotice] = useState(null); // { kind: 'success' | 'error', message }
   const importBusyRef = useRef(false);
+  const saveBusyRef = useRef(false);
   const [draftsVersion, setDraftsVersion] = useState(0); // bumped on every draft write so the calendar banner can react
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const openedSnapshotRef = useRef(null); // JSON snapshot of exercises/logDate when the day was opened: dirty-checked against
@@ -471,15 +432,24 @@ const WorkoutTracker = () => {
       ));
 
       if (savedPRs) {
-        setPersonalRecords(JSON.parse(savedPRs));
+        try {
+          const parsedPRs = JSON.parse(savedPRs);
+          setPersonalRecords(isPlainObject(parsedPRs) ? parsedPRs : {});
+        } catch {
+          setPersonalRecords(Object.keys(parsedLogs).length > 0 ? migrateHistoricalPRs(parsedLogs) : {});
+        }
       } else if (Object.keys(parsedLogs).length > 0) {
         setPersonalRecords(migrateHistoricalPRs(parsedLogs));
       }
 
       const savedTM = localStorage.getItem('training-maxes');
       if (savedTM) {
-        const parsedTM = JSON.parse(savedTM);
-        if (isPlainObject(parsedTM)) setTrainingMaxes(parsedTM);
+        try {
+          const parsedTM = JSON.parse(savedTM);
+          if (isPlainObject(parsedTM)) setTrainingMaxes(parsedTM);
+        } catch {
+          /* ignore corrupt training-maxes JSON */
+        }
       }
     } catch (error) {
       console.error('Error loading saved data');
@@ -605,7 +575,7 @@ const WorkoutTracker = () => {
 
       setDataLoaded(true);
 
-      // First-run onboarding: only for a browser/account with no template and no logs at all,
+        // First-run onboarding: only for a browser/account with no template and no logs at all,
       // and only once ever (the flag survives so re-opening the app never re-triggers it).
       if (!hadData && !localStorage.getItem('onboarding-complete')) {
         setShowOnboarding(true);
@@ -759,6 +729,15 @@ const WorkoutTracker = () => {
     saveToSupabase();
   }, [saveToSupabase]);
 
+  // Helper to update template/metadata state without leaving stale local state behind.
+  const clearAllPendingTimers = () => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    clearPendingDraft();
+  };
+
   // Flush any pending cloud save immediately when the tab is hidden/closed,
   // since the 1s debounce timer can get frozen before it fires on mobile.
   React.useEffect(() => {
@@ -809,7 +788,7 @@ const WorkoutTracker = () => {
       window.removeEventListener('online', retryIfWaiting);
       clearInterval(timer);
     };
-  }, [user, supabase, upsertToSupabase]);
+  }, [user, upsertToSupabase]);
 
   // Rest timer completion alarm: scheduled with a single setTimeout from endsAt/Date.now() instead
   // of a 1s root interval, so the main WorkoutTracker stays completely idle while resting.
@@ -903,27 +882,11 @@ const WorkoutTracker = () => {
   // Everything typed on the logging screen lives only in `exercises` state until Save Workout is
   // pressed. Autosave a debounced draft per logKey so an accidental X / refresh / crash doesn't
   // lose the session; Save Workout deletes the draft for that key once it actually commits.
-  const readDrafts = () => {
-    try {
-      const raw = localStorage.getItem('workout-drafts');
-      return raw ? JSON.parse(raw) : {};
-    } catch { return {}; }
-  };
-
   // Single chokepoint for every draft write, so bumping draftsVersion here is enough to make
   // the (non-reactive) localStorage drafts observable by the calendar's recovery banner.
   const writeDraftsObject = (drafts) => {
-    try { localStorage.setItem('workout-drafts', JSON.stringify(drafts)); } catch { /* quota exceeded: drop silently */ }
+    writeDraftsSafe(drafts);
     setDraftsVersion(v => v + 1);
-  };
-
-  const pruneOldDrafts = (drafts) => {
-    // 60 days, not 14: a draft is the only copy of an unsaved session, and a silent two-week
-    // delete is how one disappears while the user is still trying to get it committed.
-    const cutoff = Date.now() - 60 * 24 * 60 * 60 * 1000;
-    const next = {};
-    Object.entries(drafts).forEach(([k, v]) => { if (v?.savedAt && v.savedAt >= cutoff) next[k] = v; });
-    return next;
   };
 
   const currentLogKey = selectedDay ? `block${currentBlock}-week${currentWeek}-${selectedDay}` : null;
@@ -1127,6 +1090,7 @@ const WorkoutTracker = () => {
 
   const saveTrainingMax = (exerciseName, true1RM, pct = DEFAULT_TM_PERCENT) => {
     setTrainingMaxes(prev => foldTrainingMax(prev, exerciseName, true1RM, pct, todayLocalISO(), { historySource: 'manual' }));
+    markDirtyForSync();
   };
 
   // Shared helper so both renameExercise and mergeExercises keep plans, TM snapshots, template
@@ -1160,6 +1124,13 @@ const WorkoutTracker = () => {
     if (draftsTouched) writeDraftsObject(drafts);
   };
 
+  const markDirtyForSync = () => {
+    if (user?.id) {
+      markSyncPending(user.id);
+      setCloudSync({ phase: 'pending', detail: '' });
+    }
+  };
+
   const renameExercise = (oldName, newName) => {
     if (!newName.trim() || newName.trim() === oldName) return;
     const n = newName.trim();
@@ -1175,9 +1146,16 @@ const WorkoutTracker = () => {
       Object.entries(prev).forEach(([key, log]) => {
         updated[key] = {
           ...log,
-          exercises: log.exercises?.map(ex =>
-            ex.name === oldName ? { ...ex, name: n } : ex
-          ) || []
+          exercises: log.exercises?.map(ex => {
+            const renameName = ex.name === oldName;
+            const renameLink = ex.tmLink === oldName;
+            if (!renameName && !renameLink) return ex;
+            return {
+              ...ex,
+              ...(renameName ? { name: n } : {}),
+              ...(renameLink ? { tmLink: n } : {}),
+            };
+          }) || []
         };
       });
       return updated;
@@ -1198,13 +1176,15 @@ const WorkoutTracker = () => {
     });
     relabelMetadataAndDrafts(new Set([oldName]), n);
     if (selectedExerciseHistory === oldName) setSelectedExerciseHistory(n);
+    markDirtyForSync();
   };
 
   const deleteExercise = (name) => {
     setWorkoutLogs(prev => {
       const updated = {};
       Object.entries(prev).forEach(([key, log]) => {
-        const filtered = log.exercises?.filter(ex => ex.name !== name) || [];
+        const filtered = (log.exercises?.filter(ex => ex.name !== name) || [])
+          .map(ex => (ex.tmLink === name ? { ...ex, tmLink: undefined } : ex));
         updated[key] = { ...log, exercises: filtered };
       });
       return updated;
@@ -1244,6 +1224,7 @@ const WorkoutTracker = () => {
     });
     if (draftsTouched) writeDraftsObject(drafts);
     if (selectedExerciseHistory === name) setSelectedExerciseHistory(null);
+    markDirtyForSync();
   };
 
   const checkForPRs = (exerciseName, sets, date, exerciseType = 'strength') =>
@@ -1286,7 +1267,10 @@ const WorkoutTracker = () => {
     // first so that write is a no-op and the imported metadata stays byte-for-byte.
     const week = currentWeekFromBackup(data);
     if (week) setCurrentWeek(week);
-    if (user?.id) markSyncPending(user.id);
+    if (user?.id) {
+      markSyncPending(user.id);
+      setCloudSync({ phase: 'pending', detail: '' });
+    }
   };
 
   const confirmImport = () => {
@@ -1487,6 +1471,7 @@ const WorkoutTracker = () => {
     });
 
     setBlocks(newBlocks);
+    markDirtyForSync();
   };
 
   const handleLogout = async () => {
@@ -1501,11 +1486,7 @@ const WorkoutTracker = () => {
       )) return;
     }
     await supabase.auth.signOut();
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
-    }
-    clearPendingDraft();
+    clearAllPendingTimers();
     setSessionTimer(null);
     stopRestTimer();
     localStorage.removeItem('workout-logs');
@@ -1850,6 +1831,7 @@ const WorkoutTracker = () => {
     setRolloverSelected({});
     setRolloverEdits({});
     setRolloverUntrained(0);
+    markDirtyForSync();
   };
 
   // "New Cycle" button: review the training-max rollover whenever there is anything to review.
@@ -1872,14 +1854,21 @@ const WorkoutTracker = () => {
   const mergeExercises = (fromNames, toName) => {
     const sources = new Set((Array.isArray(fromNames) ? fromNames : [fromNames]).filter(n => n && n !== toName));
     if (!toName || sources.size === 0) return;
-    // Relabel logs.
+    // Relabel logs (both exercise name and tmLink).
     const newLogs = {};
     Object.entries(workoutLogs).forEach(([key, log]) => {
       newLogs[key] = {
         ...log,
-        exercises: (log.exercises || []).map(ex =>
-          sources.has(ex.name) ? { ...ex, name: toName } : ex
-        )
+        exercises: (log.exercises || []).map(ex => {
+          const renameName = sources.has(ex.name);
+          const renameLink = sources.has(ex.tmLink);
+          if (!renameName && !renameLink) return ex;
+          return {
+            ...ex,
+            ...(renameName ? { name: toName } : {}),
+            ...(renameLink ? { tmLink: toName } : {}),
+          };
+        })
       };
     });
     setWorkoutLogs(newLogs);
@@ -1908,6 +1897,7 @@ const WorkoutTracker = () => {
     if (selectedExerciseHistory && sources.has(selectedExerciseHistory)) {
       setSelectedExerciseHistory(toName);
     }
+    markDirtyForSync();
   };
 
   const highestBlockWithData = useMemo(
@@ -1966,41 +1956,11 @@ const WorkoutTracker = () => {
     return map;
   }, [allKnownExerciseNames, currentExerciseNamesKey]);
 
-  // Returns true if exercise sets contain any entered data (guards type-switch data loss)
-  const setsHaveData = (sets, type) => {
-    if (!sets || sets.length === 0) return false;
-    return sets.some(s => {
-      if (type === 'cardio') return (s.distance && String(s.distance).trim()) || (s.time && String(s.time).trim());
-      if (type === 'tabata') return s.rounds && String(s.rounds).trim();
-      if (type === 'bodyweight') return (s.reps && String(s.reps).trim()) || (s.holdTime && String(s.holdTime).trim());
-      return (s.weight && String(s.weight).trim()) || (s.reps && String(s.reps).trim());
-    });
-  };
-
   // Parse first number from a reps string like "8-12" or "6" for pre-filling set inputs
   const parseTargetReps = (repsStr) => {
     if (!repsStr) return '';
     const match = String(repsStr).match(/\d+/);
     return match ? match[0] : '';
-  };
-
-  const compareSetToPrevious = (currentSet, previousSets, setIndex) => {
-    if (!previousSets || !previousSets[setIndex]) return null;
-    const prevSet = previousSets[setIndex];
-    const currWeight = parseFloat(currentSet.weight) || 0;
-    const currReps = parseFloat(currentSet.reps) || 0;
-    const prevWeight = parseFloat(prevSet.weight) || 0;
-    const prevReps = parseFloat(prevSet.reps) || 0;
-
-    if (!currWeight || !currReps) return null;
-
-    const currVolume = currWeight * currReps;
-    const prevVolume = prevWeight * prevReps;
-
-    if (currVolume > prevVolume) return 'improved';
-    if (currVolume === prevVolume && currWeight === prevWeight && currReps === prevReps) return 'matched';
-    if (currWeight > prevWeight || currReps > prevReps) return 'improved';
-    return 'decreased';
   };
 
   // Touch-friendly reorder (drag-and-drop doesn't work on touch): swaps exercise at idx with its neighbor.
@@ -2019,7 +1979,9 @@ const WorkoutTracker = () => {
   // left persistence to a useEffect that swallows quota errors, so a failed save destroyed the
   // session while the UI navigated away as if it had worked.
   const handleSaveWorkout = () => {
-    if (!selectedDay) return;
+    if (!selectedDay || saveBusyRef.current) return;
+    saveBusyRef.current = true;
+    try {
 
     const cleaned = exercises.filter(ex => ex.name && String(ex.name).trim());
     if (cleaned.length === 0) {
@@ -2073,7 +2035,7 @@ const WorkoutTracker = () => {
     }
 
     // Local write is verified; flag it as not-yet-in-the-cloud until an upsert succeeds.
-    if (user && supabase) {
+    if (user?.id) {
       markSyncPending(user.id);
       setCloudSync({ phase: 'pending', detail: '' });
     }
@@ -2106,13 +2068,14 @@ const WorkoutTracker = () => {
 
     setSaveNotice({
       kind: 'success',
-      message: `Saved ${DAY_LABELS[selectedDay]} · Week ${currentWeek} · ${formatDate(date)}`
+      message: `Saved ${DAY_LABELS[selectedDay]} Â· Week ${currentWeek} Â· ${formatDate(date)}`
     });
 
     // Build training-max suggestions from what was just logged (applied only on user confirm)
     const suggestions = buildTMSuggestions(cleaned);
     setTmSuggestions(suggestions);
     setTmSuggestSelected(suggestions.reduce((acc, _, i) => { acc[i] = true; return acc; }, {}));
+    setPrTMSaved({});
 
     // Chain modals: PRs first, then TM suggestions, then back to calendar
     if (allPRs.length > 0) {
@@ -2123,6 +2086,9 @@ const WorkoutTracker = () => {
     } else {
       setPrefilled(false);
       setView('calendar');
+    }
+    } finally {
+      saveBusyRef.current = false;
     }
   };
 
@@ -2145,7 +2111,7 @@ const WorkoutTracker = () => {
       sets: ex.sets.map(({ completed, weightSource, ...set }) => set)
     }));
     savePlan(currentBlock, currentWeek, selectedDay, exercisesToSave);
-    if (user && supabase) {
+    if (user?.id) {
       markSyncPending(user.id);
       setCloudSync({ phase: 'pending', detail: '' });
     }
@@ -2162,7 +2128,7 @@ const WorkoutTracker = () => {
 
     setSaveNotice({
       kind: 'success',
-      message: `Planned ${DAY_LABELS[selectedDay]} · Week ${currentWeek}`
+      message: `Planned ${DAY_LABELS[selectedDay]} Â· Week ${currentWeek}`
     });
     setPrefilled(false);
     setView('calendar');
@@ -2443,7 +2409,17 @@ const WorkoutTracker = () => {
       else if (importReview) setImportReview(null);
       else if (showAuthModal) closeAuthModal();
       else if (showExitConfirm) setShowExitConfirm(false);
-      else if (showOnboarding) {
+      else if (showPRModal) {
+        setShowPRModal(false);
+        setNewPRs([]);
+        setPrTMSaved({});
+        if (tmSuggestions.length > 0) {
+          setShowTMSuggestModal(true);
+        } else {
+          setPrefilled(false);
+          setView('calendar');
+        }
+      } else if (showOnboarding) {
         setShowOnboarding(false);
         localStorage.setItem('onboarding-complete', 'true');
       } else if (showRolloverModal) {
@@ -2462,7 +2438,7 @@ const WorkoutTracker = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showTMModal, importReview, showAuthModal, showExitConfirm, showOnboarding, showRolloverModal, showTMSuggestModal]);
+  }, [showTMModal, importReview, showAuthModal, showExitConfirm, showPRModal, tmSuggestions.length, showOnboarding, showRolloverModal, showTMSuggestModal]);
 
   const switchView = (nextView) => {
     flushPendingDraft();
@@ -2579,117 +2555,124 @@ const WorkoutTracker = () => {
         {(authLoading || !dataLoaded) ? (
           <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
             <RefreshCw className="w-9 h-9 text-emerald-400 animate-spin" aria-hidden="true" />
-            <p className="text-gray-400 text-sm">{authLoading ? 'Checking sign-in…' : 'Syncing your workouts…'}</p>
+            <p className="text-gray-400 text-sm">{authLoading ? 'Checking sign-inâ€¦' : 'Syncing your workoutsâ€¦'}</p>
           </div>
         ) : (
         <>
         {view === 'progress' && (
-          <Suspense fallback={(
-            <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
-              <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" aria-hidden="true" />
-              <p className="text-gray-400 text-sm">Loading progress charts...</p>
-            </div>
-          )}>
-            <ProgressView
-              workoutLogs={workoutLogs}
-              currentBlock={currentBlock}
-              currentWeek={currentWeek}
-              topExerciseNames={topExerciseNames}
-              getAllExerciseNames={getAllExerciseNames}
-              fuse={fuse}
-              exerciseSearchTerm={exerciseSearchTerm}
-              setExerciseSearchTerm={setExerciseSearchTerm}
-              selectedExerciseHistory={selectedExerciseHistory}
-              setSelectedExerciseHistory={setSelectedExerciseHistory}
-              chartType={chartType}
-              setChartType={setChartType}
-              personalRecords={personalRecords}
-              trainingMaxes={trainingMaxes}
-              trainingMaxByCycle={trainingMaxByCycle}
-              tmSectionOpen={tmSectionOpen}
-              setTmSectionOpen={setTmSectionOpen}
-              tmFilter={tmFilter}
-              setTmFilter={setTmFilter}
-              onOpenTMModal={({ exercise, isNew, trueRM, pct }) => {
-                setTmModalExercise(exercise);
-                setTmModalIsNew(isNew);
-                setTmModalTrueRM(trueRM);
-                setTmModalPercent(pct);
-                setTmModalCalcWeight('');
-                setTmModalCalcReps('');
-                setShowTMModal(true);
-              }}
-              manageExOpen={manageExOpen}
-              setManageExOpen={setManageExOpen}
-              onRecalculatePRs={() => {
-                if (window.confirm('Recalculate all personal records from your workout logs? This overwrites your current PRs with values rebuilt from history.')) {
-                  setPersonalRecords(migrateHistoricalPRs(workoutLogs));
-                }
-              }}
-              duplicateClusters={duplicateClusters}
-              mergeKeeper={mergeKeeper}
-              setMergeKeeper={setMergeKeeper}
-              onMergeExercises={mergeExercises}
-              exFilter={exFilter}
-              setExFilter={setExFilter}
-              exRenameTarget={exRenameTarget}
-              setExRenameTarget={setExRenameTarget}
-              exRenameValue={exRenameValue}
-              setExRenameValue={setExRenameValue}
-              onRenameExercise={renameExercise}
-              onDeleteExercise={deleteExercise}
-            />
-          </Suspense>
+          <ErrorBoundary compact label="Progress charts">
+            <Suspense fallback={(
+              <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
+                <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" aria-hidden="true" />
+                <p className="text-gray-400 text-sm">Loading progress charts...</p>
+              </div>
+            )}>
+              <ProgressView
+                workoutLogs={workoutLogs}
+                currentBlock={currentBlock}
+                currentWeek={currentWeek}
+                topExerciseNames={topExerciseNames}
+                getAllExerciseNames={getAllExerciseNames}
+                fuse={fuse}
+                exerciseSearchTerm={exerciseSearchTerm}
+                setExerciseSearchTerm={setExerciseSearchTerm}
+                selectedExerciseHistory={selectedExerciseHistory}
+                setSelectedExerciseHistory={setSelectedExerciseHistory}
+                chartType={chartType}
+                setChartType={setChartType}
+                personalRecords={personalRecords}
+                trainingMaxes={trainingMaxes}
+                trainingMaxByCycle={trainingMaxByCycle}
+                tmSectionOpen={tmSectionOpen}
+                setTmSectionOpen={setTmSectionOpen}
+                tmFilter={tmFilter}
+                setTmFilter={setTmFilter}
+                onOpenTMModal={({ exercise, isNew, trueRM, pct }) => {
+                  setTmModalExercise(exercise);
+                  setTmModalIsNew(isNew);
+                  setTmModalTrueRM(trueRM);
+                  setTmModalPercent(pct);
+                  setTmModalCalcWeight('');
+                  setTmModalCalcReps('');
+                  setShowTMModal(true);
+                }}
+                manageExOpen={manageExOpen}
+                setManageExOpen={setManageExOpen}
+                onRecalculatePRs={() => {
+                  if (window.confirm('Recalculate all personal records from your workout logs? This overwrites your current PRs with values rebuilt from history.')) {
+                    setPersonalRecords(migrateHistoricalPRs(workoutLogs));
+                    markDirtyForSync();
+                  }
+                }}
+                duplicateClusters={duplicateClusters}
+                mergeKeeper={mergeKeeper}
+                setMergeKeeper={setMergeKeeper}
+                onMergeExercises={mergeExercises}
+                exFilter={exFilter}
+                setExFilter={setExFilter}
+                exRenameTarget={exRenameTarget}
+                setExRenameTarget={setExRenameTarget}
+                exRenameValue={exRenameValue}
+                setExRenameValue={setExRenameValue}
+                onRenameExercise={renameExercise}
+                onDeleteExercise={deleteExercise}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {/* Template Editor View */}
         {view === 'template' && (
-          <Suspense fallback={(
-            <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
-              <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" aria-hidden="true" />
-              <p className="text-gray-400 text-sm">Loading template editor...</p>
-            </div>
-          )}>
-            <TemplateView
-              blocks={blocks}
-              blockMetadata={blockMetadata}
-              currentBlock={currentBlock}
-              trainingMaxes={trainingMaxes}
-              expandedTemplateItem={expandedTemplateItem}
-              setExpandedTemplateItem={setExpandedTemplateItem}
-              lookupTrainingMax={lookupTrainingMax}
-              getPercentageWeight={getPercentageWeight}
-              updateTemplateBlock={updateTemplateBlock}
-              onUpdateBlockName={(name) => {
-                setBlockMetadata(prev => ({
-                  ...prev,
-                  [currentBlock]: { ...prev[currentBlock], name },
-                }));
-              }}
-              onResetTemplate={(emptyBlock) => {
-                setBlocks(prev => [emptyBlock, ...prev.slice(1)]);
-              }}
-              onFullReset={() => {
-                if (saveTimeoutRef.current) {
-                  clearTimeout(saveTimeoutRef.current);
-                  saveTimeoutRef.current = null;
-                }
-                clearPendingDraft();
-                setBlocks([createEmptyBlock()]);
-                setWorkoutLogs({});
-                setTrainingMaxes({});
-                setCurrentBlock(1);
-                setBlockMetadata({});
-                setCurrentWeek(1);
-                setSessionTimer(null);
-                stopRestTimer();
-                writeDraftsObject({});
-                try { localStorage.removeItem('current-week'); } catch { /* ignore */ }
-              }}
-              onExportData={exportData}
-              onImportData={importData}
-            />
-          </Suspense>
+          <ErrorBoundary compact label="Template editor">
+            <Suspense fallback={(
+              <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
+                <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" aria-hidden="true" />
+                <p className="text-gray-400 text-sm">Loading template editor...</p>
+              </div>
+            )}>
+              <TemplateView
+                blocks={blocks}
+                blockMetadata={blockMetadata}
+                currentBlock={currentBlock}
+                trainingMaxes={trainingMaxes}
+                expandedTemplateItem={expandedTemplateItem}
+                setExpandedTemplateItem={setExpandedTemplateItem}
+                lookupTrainingMax={lookupTrainingMax}
+                getPercentageWeight={getPercentageWeight}
+                updateTemplateBlock={(mutator) => {
+                  updateTemplateBlock(mutator);
+                  markDirtyForSync();
+                }}
+                onUpdateBlockName={(name) => {
+                  setBlockMetadata(prev => ({
+                    ...prev,
+                    [currentBlock]: { ...prev[currentBlock], name },
+                  }));
+                  markDirtyForSync();
+                }}
+                onResetTemplate={(emptyBlock) => {
+                  setBlocks(prev => [emptyBlock, ...prev.slice(1)]);
+                  markDirtyForSync();
+                }}
+                onFullReset={() => {
+                  clearAllPendingTimers();
+                  setBlocks([createEmptyBlock()]);
+                  setWorkoutLogs({});
+                  setTrainingMaxes({});
+                  setCurrentBlock(1);
+                  setBlockMetadata({});
+                  setCurrentWeek(1);
+                  setSessionTimer(null);
+                  stopRestTimer();
+                  writeDraftsObject({});
+                  try { localStorage.removeItem('current-week'); } catch { /* ignore */ }
+                  markDirtyForSync();
+                }}
+                onExportData={exportData}
+                onImportData={importData}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {/* Calendar View */}
@@ -2714,20 +2697,70 @@ const WorkoutTracker = () => {
           />
         )}
 
-        {/* Log View - simplified for space */}
+        {/* Log View */}
         {view === 'log' && selectedDay && (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-2xl font-bold text-gray-100">
-                  {getCurrentTemplate()[selectedDay]?.name || 'Workout'}
-                </h2>
-                <p className="text-gray-400">
-                  Week {currentWeek} - {selectedDay.charAt(0).toUpperCase() + selectedDay.slice(1)}
-                </p>
-              </div>
-              <button
-                onClick={() => {
+          <ErrorBoundary compact label="Workout log">
+            <LogView
+                selectedDay={selectedDay}
+                currentBlock={currentBlock}
+                currentWeek={currentWeek}
+                template={getCurrentTemplate()}
+                workoutLogs={workoutLogs}
+                currentLogKey={currentLogKey}
+                logDate={logDate}
+                setLogDate={setLogDate}
+                exercises={exercises}
+                setExercises={setExercises}
+                expandedExIdx={expandedExIdx}
+                setExpandedExIdx={setExpandedExIdx}
+                prefilled={prefilled}
+                setPrefilled={setPrefilled}
+                draftBanner={draftBanner}
+                setDraftBanner={setDraftBanner}
+                draftSavedAt={draftSavedAt}
+                setDraftSavedAt={setDraftSavedAt}
+                draftSaving={draftSaving}
+                planBanner={planBanner}
+                setPlanBanner={setPlanBanner}
+                sessionTimer={sessionTimer}
+                pauseResumeSession={pauseResumeSession}
+                resetSession={resetSession}
+                restTimer={restTimer}
+                restDuration={restDuration}
+                restMuted={restMuted}
+                setRestMuted={setRestMuted}
+                startRestTimer={startRestTimer}
+                pauseResumeRestTimer={pauseResumeRestTimer}
+                stopRestTimer={stopRestTimer}
+                adjustRestTimer={adjustRestTimer}
+                adjustRestDuration={adjustRestDuration}
+                fuse={fuse}
+                exerciseSuggestions={exerciseSuggestions}
+                setExerciseSuggestions={setExerciseSuggestions}
+                activeSuggestionIndex={activeSuggestionIndex}
+                setActiveSuggestionIndex={setActiveSuggestionIndex}
+                draggedExIdx={draggedExIdx}
+                setDraggedExIdx={setDraggedExIdx}
+                dragOverExIdx={dragOverExIdx}
+                setDragOverExIdx={setDragOverExIdx}
+                similarExerciseByName={similarExerciseByName}
+                isPlanningDay={isPlanningDay}
+                hasSaveableExercise={hasSaveableExercise}
+                getPreviousSession={getPreviousSession}
+                lookupTrainingMax={lookupTrainingMax}
+                parseTargetReps={parseTargetReps}
+                buildExercisesFromTemplate={buildExercisesFromTemplate}
+                updateExercise={updateExercise}
+                updateExerciseSet={updateExerciseSet}
+                moveExercise={moveExercise}
+                toggleSetCompleted={toggleSetCompleted}
+                deleteDraft={deleteDraft}
+                deletePlan={deletePlan}
+                loadDayIntoLogView={loadDayIntoLogView}
+                handleSaveWorkout={handleSaveWorkout}
+                handleSavePlan={handleSavePlan}
+                timeAgo={timeAgo}
+                onRequestClose={() => {
                   const isDirty = openedSnapshotRef.current !== null && JSON.stringify({ exercises, logDate }) !== openedSnapshotRef.current;
                   if (isDirty) {
                     setShowExitConfirm(true);
@@ -2736,1192 +2769,8 @@ const WorkoutTracker = () => {
                     setView('calendar');
                   }
                 }}
-                className="p-2 rounded-lg hover:bg-gray-700 text-gray-300"
-                title={openedSnapshotRef.current !== null ? 'Close (draft autosaves)' : 'Close'}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {draftBanner && (
-              <div className="flex items-center justify-between p-3 bg-blue-950/30 border border-blue-800/50 rounded-lg flex-wrap gap-2">
-                <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-blue-400" />
-                  <span className="text-sm text-blue-300">
-                    Restored unsaved draft from {timeAgo(draftBanner.savedAt)}: press Save Workout to log it
-                  </span>
-                </div>
-                <button
-                  onClick={() => {
-                    deleteDraft(currentLogKey);
-                    setDraftBanner(null);
-                    setDraftSavedAt(null);
-                    loadDayIntoLogView(selectedDay, { skipDraft: true });
-                  }}
-                  className="text-xs text-blue-400 hover:text-blue-300 underline shrink-0"
-                  title="Discard the draft and reload from the template"
-                >
-                  Start fresh
-                </button>
-              </div>
-            )}
-
-            {/* Shown instead of draftBanner (mutually exclusive: a day loads a draft, a log, or
-                a plan, never more than one) when this day's exercises came from a saved plan. */}
-            {planBanner && (
-              <div className="flex items-center justify-between p-3 bg-purple-950/30 border border-purple-800/50 rounded-lg flex-wrap gap-2">
-                <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-purple-400" />
-                  <span className="text-sm text-purple-300">
-                    Loaded your plan from {timeAgo(planBanner.savedAt)}
-                  </span>
-                </div>
-                <button
-                  onClick={() => {
-                    deletePlan(currentBlock, currentWeek, selectedDay);
-                    setPlanBanner(null);
-                    loadDayIntoLogView(selectedDay, { skipDraft: true, skipPlan: true });
-                  }}
-                  className="text-xs text-purple-400 hover:text-purple-300 underline shrink-0"
-                  title="Discard the plan and reload from the template"
-                >
-                  Reset to template
-                </button>
-              </div>
-            )}
-
-            <div className="bg-gray-800 p-4 rounded-lg border border-gray-700">
-              <h3 className="text-sm font-medium text-gray-300 mb-3">Session Info</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-xs text-gray-400 block mb-2">Workout Date</label>
-                  <input
-                    type="date"
-                    value={logDate}
-                    onChange={(e) => setLogDate(e.target.value)}
-                    className="px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 w-full"
-                  />
-                  {/* A restored draft carries the date it was started on. Saving it weeks later
-                      would otherwise silently file the workout under that old date. */}
-                  {draftBanner && logDate && logDate !== todayLocalISO() && (
-                    <p className="text-xs text-amber-400 mt-1.5">
-                      This draft is dated {formatDate(logDate)}, not today: change it above if that's wrong.
-                    </p>
-                  )}
-                </div>
-                {sessionTimer && sessionTimer.logKey === currentLogKey && (
-                  <SessionClockDisplay
-                    timer={sessionTimer}
-                    onPauseResume={pauseResumeSession}
-                    onReset={resetSession}
-                  />
-                )}
-              </div>
-            </div>
-
-            {prefilled && (
-              <div className="flex items-center justify-between p-3 bg-purple-950/30 border border-purple-800/50 rounded-lg">
-                <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-purple-400" />
-                  <span className="text-sm text-purple-300">
-                    Pre-filled from Week {currentWeek - 1} {selectedDay.charAt(0).toUpperCase() + selectedDay.slice(1)}
-                  </span>
-                </div>
-                <button
-                  onClick={() => {
-                    const workout = getCurrentTemplate()[selectedDay];
-                    setExercises(buildExercisesFromTemplate(workout, currentWeek));
-                    setPrefilled(false);
-                  }}
-                  className="text-xs text-purple-400 hover:text-purple-300 underline"
-                  title="Clear pre-filled data and start from template"
-                >
-                  Use Template
-                </button>
-              </div>
-            )}
-            {(() => {
-              const prevWeekKey = currentWeek > 1 ? `block${currentBlock}-week${currentWeek - 1}-${selectedDay}` : null;
-              const prevWeekLog = prevWeekKey ? workoutLogs[prevWeekKey] : null;
-              if (!prefilled && prevWeekLog && prevWeekLog.exercises?.length > 0) {
-                const templateExercises = getCurrentTemplate()[selectedDay]?.exercises || [];
-                return (
-                  <div className="flex items-center justify-between p-3 bg-blue-950/30 border border-blue-800/50 rounded-lg">
-                    <div className="flex items-center gap-2">
-                      <History className="w-4 h-4 text-blue-400" />
-                      <span className="text-sm text-blue-300">
-                        Last week available: load Week {currentWeek - 1} sets?
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => {
-                        setExercises(prevWeekLog.exercises.map(ex => {
-                          const exType = ex.type || 'strength';
-                          const tmplEx = findTemplateExercise(templateExercises, ex.name);
-                          const rx = tmplEx ? prescriptionForWeek(tmplEx, currentWeek) : null;
-                          return {
-                            name: ex.name,
-                            type: exType,
-                            technique: ex.technique,
-                            templateTarget: rx?.label || null,
-                            templatePercentage: rx?.pct || null,
-                            templateReps: rx?.reps || null,
-                            templateRest: tmplEx?.rest || null,
-                            tmLink: tmplEx?.tmLink || null,
-                            sets: ex.sets.map(s =>
-                              exType === 'bodyweight'
-                                ? { reps: s.reps || '', holdTime: s.holdTime || '' }
-                                : exType === 'cardio'
-                                  ? { distance: s.distance || '', time: s.time || '', unit: s.unit || 'miles' }
-                                  : exType === 'tabata'
-                                    ? { rounds: s.rounds || '', workSeconds: s.workSeconds || '20', restSeconds: s.restSeconds || '10', calories: s.calories || '' }
-                                    : { weight: s.weight || '', reps: s.reps || '' }
-                            ),
-                            notes: ex.notes || ''
-                          };
-                        }));
-                        setPrefilled(true);
-                      }}
-                      className="text-xs text-blue-400 hover:text-blue-300 underline shrink-0"
-                      title="Load exact sets and weights from last week"
-                    >
-                      Load Last Week
-                    </button>
-                  </div>
-                );
-              }
-              return null;
-            })()}
-
-            <div className="space-y-4">
-              {exercises.map((exercise, exIdx) => {
-                const previousSession = getPreviousSession(exercise.name, currentLogKey);
-                const currentVolume = calculateVolume(performedSets(exercise));
-                const previousVolume = previousSession ? calculateVolume(performedSets(previousSession)) : 0;
-                const volumeChange = previousVolume > 0
-                  ? ((currentVolume - previousVolume) / previousVolume * 100).toFixed(1)
-                  : null;
-
-                const isExpanded = expandedExIdx === exIdx;
-                const exType = exercise.type || 'strength';
-                const completedCount = exercise.sets.filter(s => s.completed).length;
-
-                return (
-                  <div
-                    key={exIdx}
-                    className={`bg-gray-800 rounded-lg border transition-all overflow-hidden ${
-                      draggedExIdx === exIdx
-                        ? 'opacity-40 border-gray-500'
-                        : dragOverExIdx === exIdx
-                        ? 'border-blue-500'
-                        : 'border-gray-700'
-                    }`}
-                    draggable
-                    onDragStart={() => setDraggedExIdx(exIdx)}
-                    onDragOver={(e) => { e.preventDefault(); setDragOverExIdx(exIdx); }}
-                    onDragLeave={() => setDragOverExIdx(null)}
-                    onDrop={() => {
-                      if (draggedExIdx === null || draggedExIdx === exIdx) {
-                        setDraggedExIdx(null);
-                        setDragOverExIdx(null);
-                        return;
-                      }
-                      const fromIdx = draggedExIdx;
-                      const newExercises = [...exercises];
-                      const [moved] = newExercises.splice(fromIdx, 1);
-                      newExercises.splice(exIdx, 0, moved);
-                      setExercises(newExercises);
-                      setExpandedExIdx(prev => {
-                        if (prev === null) return prev;
-                        if (prev === fromIdx) return exIdx;
-                        if (fromIdx < prev && exIdx >= prev) return prev - 1;
-                        if (fromIdx > prev && exIdx <= prev) return prev + 1;
-                        return prev;
-                      });
-                      setDraggedExIdx(null);
-                      setDragOverExIdx(null);
-                    }}
-                    onDragEnd={() => { setDraggedExIdx(null); setDragOverExIdx(null); }}
-                  >
-                    {/* Collapsed header row: always visible. Tap the name area to expand/collapse. */}
-                    <div className="flex items-center gap-1.5 p-3">
-                      <GripVertical size={16} className="hidden md:block text-gray-500 cursor-grab flex-shrink-0" title="Drag to reorder" />
-                      <div className="flex flex-col shrink-0 md:hidden">
-                        <button
-                          type="button"
-                          onClick={() => moveExercise(exIdx, -1)}
-                          disabled={exIdx === 0}
-                          className="p-0.5 text-gray-500 hover:text-gray-200 disabled:opacity-20 disabled:pointer-events-none"
-                          title="Move up"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveExercise(exIdx, 1)}
-                          disabled={exIdx === exercises.length - 1}
-                          className="p-0.5 text-gray-500 hover:text-gray-200 disabled:opacity-20 disabled:pointer-events-none"
-                          title="Move down"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedExIdx(isExpanded ? null : exIdx)}
-                        className="flex-1 min-w-0 flex items-center gap-2 text-left"
-                      >
-                        <span className="font-semibold text-gray-100 truncate">{exercise.name || 'New Exercise'}</span>
-                        <ExerciseTypeBadge type={exType} />
-                        {exercise.templateTarget && (
-                          <span className="text-xs text-gray-500 shrink-0 hidden sm:inline">{exercise.templateTarget}</span>
-                        )}
-                        {exercise.sets.length > 0 && (
-                          <span className="text-xs text-gray-500 shrink-0 ml-auto">{completedCount}/{exercise.sets.length}</span>
-                        )}
-                        <ChevronDown className={`w-4 h-4 text-gray-500 shrink-0 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
-                      </button>
-                    </div>
-
-                    {isExpanded && (
-                    <div className="px-3 pb-3 pt-1 border-t border-gray-700/70">
-                    <div className="relative mb-2 mt-2">
-                        <input
-                          type="text"
-                          value={exercise.name}
-                          onChange={(e) => {
-                            const nextName = e.target.value;
-                            updateExercise(exIdx, (ex) => {
-                              if (ex.name.trim().toLowerCase() !== nextName.trim().toLowerCase()) {
-                                ex.notes = '';
-                              }
-                              ex.name = nextName;
-                            });
-
-                            if (nextName.length >= 2) {
-                              const results = fuse.search(nextName).slice(0, 5);
-                              setExerciseSuggestions(results.map(r => r.item));
-                              setActiveSuggestionIndex(-1);
-                            } else {
-                              setExerciseSuggestions([]);
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (exerciseSuggestions.length === 0) return;
-
-                            if (e.key === 'ArrowDown') {
-                              e.preventDefault();
-                              setActiveSuggestionIndex(prev =>
-                                Math.min(prev + 1, exerciseSuggestions.length - 1)
-                              );
-                            } else if (e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              setActiveSuggestionIndex(prev => Math.max(prev - 1, -1));
-                            } else if (e.key === 'Enter' && activeSuggestionIndex >= 0) {
-                              e.preventDefault();
-                              const pick = exerciseSuggestions[activeSuggestionIndex];
-                              updateExercise(exIdx, (ex) => {
-                                if (ex.name.trim().toLowerCase() !== pick.trim().toLowerCase()) {
-                                  ex.notes = '';
-                                }
-                                ex.name = pick;
-                              });
-                              setExerciseSuggestions([]);
-                            } else if (e.key === 'Escape') {
-                              setExerciseSuggestions([]);
-                            }
-                          }}
-                          onBlur={() => {
-                            setTimeout(() => setExerciseSuggestions([]), 150);
-                          }}
-                          className="w-full min-w-0 px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg font-semibold text-gray-100"
-                        />
-
-                        {/* Autocomplete dropdown */}
-                        {exerciseSuggestions.length > 0 && (
-                          <div className="absolute z-10 w-full mt-1 bg-gray-800 border border-gray-600 rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                            {exerciseSuggestions.map((suggestion, idx) => (
-                              <button
-                                key={suggestion}
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  updateExercise(exIdx, (ex) => {
-                                    if (ex.name.trim().toLowerCase() !== suggestion.trim().toLowerCase()) {
-                                      ex.notes = '';
-                                    }
-                                    ex.name = suggestion;
-                                  });
-                                  setExerciseSuggestions([]);
-                                }}
-                                className={`w-full text-left px-3 py-2 text-gray-100 hover:bg-gray-700 ${
-                                  idx === activeSuggestionIndex ? 'bg-gray-700' : ''
-                                }`}
-                              >
-                                {suggestion}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap mb-2">
-                      <button
-                        onClick={() => {
-                          if (previousSession && previousSession.sets) {
-                            const prevType = previousSession.type || 'strength';
-                            updateExercise(exIdx, (ex) => {
-                              ex.type = prevType;
-                              ex.sets = previousSession.sets.map(s =>
-                                prevType === 'cardio'
-                                  ? { distance: s.distance || '', time: s.time || '', unit: s.unit || 'miles' }
-                                  : prevType === 'tabata'
-                                    ? { rounds: s.rounds || '', workSeconds: s.workSeconds || '20', restSeconds: s.restSeconds || '10', calories: s.calories || '' }
-                                    : prevType === 'bodyweight'
-                                      ? { reps: s.reps || '', holdTime: s.holdTime || '' }
-                                      : { weight: s.weight || '', reps: s.reps || '' }
-                              );
-                              ex.notes = previousSession.notes || '';
-                            });
-                          }
-                        }}
-                        disabled={!previousSession}
-                        className="px-3 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-xs rounded-lg transition-colors whitespace-nowrap"
-                        title="Load your previous workout data"
-                      >
-                        Copy Last
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (window.confirm(`Remove ${exercise.name}?`)) {
-                            const newExercises = exercises.filter((_, idx) => idx !== exIdx);
-                            setExercises(newExercises);
-                            setExpandedExIdx(prev => {
-                              if (prev === null) return prev;
-                              if (prev === exIdx) return newExercises.length > 0 ? Math.min(exIdx, newExercises.length - 1) : null;
-                              if (prev > exIdx) return prev - 1;
-                              return prev;
-                            });
-                          }
-                        }}
-                        className="p-2 bg-red-600/20 hover:bg-red-600/30 text-red-400 rounded-lg transition-colors"
-                        title="Remove exercise"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    {/* Similar-exercise warning: flags likely duplicate variations (memoized) */}
-                    {(() => {
-                      const trimmed = String(exercise.name || '').trim();
-                      if (trimmed.length < 3) return null;
-                      const similar = similarExerciseByName.get(trimmed.toLowerCase());
-                      if (!similar) return null;
-                      return (
-                        <div className="mb-2 flex items-center gap-2 flex-wrap p-2 bg-amber-900/30 border border-amber-700/50 rounded-lg text-xs">
-                          <span className="text-amber-300">
-                            Similar to existing <span className="font-semibold">"{similar.name}"</span>: same exercise?
-                          </span>
-                          <button
-                            onClick={() => {
-                              updateExercise(exIdx, (ex) => {
-                                if (ex.name.trim().toLowerCase() !== similar.name.trim().toLowerCase()) {
-                                  ex.notes = '';
-                                }
-                                ex.name = similar.name;
-                              });
-                              setExerciseSuggestions([]);
-                            }}
-                            className="px-2 py-0.5 bg-amber-600 hover:bg-amber-500 text-white rounded font-medium"
-                            title={`Rename this exercise to "${similar.name}"`}
-                          >
-                            Use "{similar.name}"
-                          </button>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Exercise Type Toggle */}
-                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                      <span className="text-xs text-gray-400 hidden sm:inline">Type:</span>
-                      {[
-                        { key: 'strength', label: 'Strength', activeClass: 'bg-emerald-600 text-white', title: 'Track weight and reps' },
-                        { key: 'cardio', label: 'Cardio', activeClass: 'bg-blue-600 text-white', title: 'Track distance and time' },
-                        { key: 'tabata', label: 'Tabata', activeClass: 'bg-orange-600 text-white', title: 'Track interval rounds' },
-                        { key: 'bodyweight', label: 'Bodyweight', activeClass: 'bg-violet-600 text-white', title: 'Track reps and hold time' },
-                      ].map(({ key, label, activeClass, title }) => {
-                        const currentType = exercise.type || 'strength';
-                        const isActive = currentType === key;
-                        return (
-                          <button
-                            key={key}
-                            onClick={() => {
-                              if (isActive) return;
-                              if (setsHaveData(exercise.sets, currentType)) {
-                                updateExercise(exIdx, (ex) => { ex.pendingTypeChange = key; });
-                              } else {
-                                updateExercise(exIdx, (ex) => {
-                                  ex.type = key;
-                                  ex.pendingTypeChange = null;
-                                  ex.sets = key === 'cardio'
-                                    ? [{ distance: '', time: '', unit: 'miles' }]
-                                    : key === 'tabata'
-                                      ? [{ rounds: '', workSeconds: '20', restSeconds: '10', calories: '' }]
-                                      : key === 'bodyweight'
-                                        ? [{ reps: '', holdTime: '' }]
-                                        : [{ weight: '', reps: '' }];
-                                });
-                              }
-                            }}
-                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${isActive ? activeClass : 'bg-gray-600 text-gray-300 hover:bg-gray-500'}`}
-                            title={title}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {exercise.pendingTypeChange && (
-                      <div className="mb-3 mt-2 p-2 bg-orange-950/40 border border-orange-700/50 rounded-lg flex items-center justify-between gap-3 flex-wrap">
-                        <span className="text-xs text-orange-300">Switching type will clear {exercise.sets.length} set{exercise.sets.length !== 1 ? 's' : ''}. Continue?</span>
-                        <div className="flex gap-2 shrink-0">
-                          <button
-                            onClick={() => {
-                              const newType = exercise.pendingTypeChange;
-                              updateExercise(exIdx, (ex) => {
-                                ex.type = newType;
-                                ex.pendingTypeChange = null;
-                                ex.sets = newType === 'cardio'
-                                  ? [{ distance: '', time: '', unit: 'miles' }]
-                                  : newType === 'tabata'
-                                    ? [{ rounds: '', workSeconds: '20', restSeconds: '10', calories: '' }]
-                                    : newType === 'bodyweight'
-                                      ? [{ reps: '', holdTime: '' }]
-                                      : [{ weight: '', reps: '' }];
-                              });
-                            }}
-                            className="text-xs px-2 py-1 bg-orange-700 hover:bg-orange-600 text-white rounded-lg"
-                          >
-                            Confirm
-                          </button>
-                          <button
-                            onClick={() => {
-                              updateExercise(exIdx, (ex) => { ex.pendingTypeChange = null; });
-                            }}
-                            className="text-xs px-2 py-1 bg-gray-600 hover:bg-gray-500 text-gray-300 rounded-lg"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {!exercise.pendingTypeChange && <div className="mb-3" />}
-
-                    {/* Previous Session Banner */}
-                    {previousSession && (
-                      <div className="mb-3 p-3 bg-blue-950/30 border border-blue-900/50 rounded-lg">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs font-medium text-blue-400">Last Session ({formatDate(previousSession.date)})</span>
-                          <ExerciseTypeBadge type={previousSession.type || 'strength'} />
-                        </div>
-                        <div className="flex gap-2 flex-wrap">
-                          {previousSession.sets?.map((prevSet, idx) => (
-                            <span key={idx} className="text-xs text-gray-300 bg-gray-700/50 px-2 py-1 rounded">
-                              {(previousSession.type || 'strength') === 'cardio'
-                                ? `${prevSet.distance || '?'} ${prevSet.unit || 'mi'} in ${prevSet.time || '?'}`
-                                : (previousSession.type || 'strength') === 'tabata'
-                                  ? `${prevSet.rounds || '?'} rounds @ ${prevSet.workSeconds || '20'}s/${prevSet.restSeconds || '10'}s${prevSet.calories ? ` • ${prevSet.calories} kcal` : ''}`
-                                  : (previousSession.type || 'strength') === 'bodyweight'
-                                    ? `${prevSet.reps ? `${prevSet.reps} reps` : ''}${prevSet.reps && prevSet.holdTime ? ' • ' : ''}${prevSet.holdTime ? `${prevSet.holdTime}s hold` : ''}`
-                                    : `${prevSet.weight || '?'}lb × ${prevSet.reps || '?'}`}
-                            </span>
-                          ))}
-                        </div>
-                        {(previousSession.type || 'strength') === 'strength' && (
-                          <div className="text-xs text-gray-400 mt-2" title="Total weight × reps for this exercise">
-                            Volume: {previousVolume.toLocaleString()} lb
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {(exType === 'strength' || exType === 'bodyweight') && (
-                      <div className="grid grid-cols-[2.25rem_1fr_1fr_2rem] gap-2 px-0.5 mb-1">
-                        <span />
-                        <span className="text-[10px] uppercase tracking-wide text-gray-500">{exType === 'bodyweight' ? 'Reps' : 'Weight'}</span>
-                        <span className="text-[10px] uppercase tracking-wide text-gray-500">{exType === 'bodyweight' ? 'Hold (s)' : 'Reps'}</span>
-                        <span />
-                      </div>
-                    )}
-                    <div className="space-y-2">
-                      {exercise.sets.map((set, setIdx) => {
-                        const exerciseType = exercise.type || 'strength';
-                        const comparison = exerciseType === 'strength' ? compareSetToPrevious(set, previousSession?.sets, setIdx) : null;
-                        // Warmup toggle + RPE picker: shared sub-line control for strength/bodyweight sets.
-                        const warmupRpeControls = (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => updateExerciseSet(exIdx, setIdx, (s) => { s.warmup = !s.warmup; })}
-                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded transition-colors ${set.warmup ? 'text-amber-300 bg-amber-900/30' : 'text-gray-500 bg-gray-800 hover:bg-gray-700'}`}
-                              title="Mark as warmup set (excluded from volume and PRs)"
-                            >
-                              W
-                            </button>
-                            <select
-                              value={set.rpe || ''}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                updateExerciseSet(exIdx, setIdx, (s) => { s.rpe = val; });
-                              }}
-                              className={`text-[10px] rounded px-1 py-0.5 border-0 ${set.rpe ? 'text-purple-300 bg-purple-900/30' : 'text-gray-500 bg-gray-800'}`}
-                              title="RPE (rate of perceived exertion)"
-                              aria-label={`Set ${setIdx + 1} RPE`}
-                            >
-                              <option value=""></option>
-                              {['5', '5.5', '6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10'].map(v => (
-                                <option key={v} value={v}>{v}</option>
-                              ))}
-                            </select>
-                          </div>
-                        );
-
-                        if (exerciseType === 'cardio') {
-                          // Cardio input fields
-                          return (
-                            <div key={setIdx} className={`space-y-1 ${set.completed ? 'border-l-2 border-emerald-500 pl-1.5 -ml-1.5' : ''}`}>
-                              <div className={`grid grid-cols-[2.25rem_1fr_3.25rem_5rem_2rem] gap-2 items-center ${set.completed ? 'opacity-60' : ''}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleSetCompleted(exIdx, setIdx)}
-                                  className={`w-9 h-9 rounded-full flex items-center justify-center justify-self-center text-sm font-medium transition-colors ${set.completed ? 'bg-emerald-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'}`}
-                                  title={set.completed ? 'Mark set incomplete' : 'Mark set complete'}
-                                >
-                                  {set.completed ? <Check className="w-4 h-4" /> : setIdx + 1}
-                                </button>
-                                <NumberField
-                                  value={set.distance || ''}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.distance = v; })}
-                                  step={0.1}
-                                  placeholder="Dist"
-                                  ariaLabel={`Entry ${setIdx + 1} distance`}
-                                />
-                                <select
-                                  value={set.unit || 'miles'}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    updateExerciseSet(exIdx, setIdx, (s) => { s.unit = val; });
-                                  }}
-                                  className="h-11 px-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm min-w-0"
-                                >
-                                  <option value="miles">mi</option>
-                                  <option value="km">km</option>
-                                  <option value="meters">m</option>
-                                </select>
-                                <input
-                                  type="text"
-                                  placeholder="MM:SS"
-                                  value={set.time || ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    updateExerciseSet(exIdx, setIdx, (s) => { s.time = val; });
-                                  }}
-                                  className="h-11 px-2 min-w-0 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-center"
-                                />
-                                {exercise.sets.length > 1 ? (
-                                  <button
-                                    onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
-                                    className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
-                                    title="Remove entry"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                ) : <span />}
-                              </div>
-                              {/* Show calculated pace */}
-                              {set.distance && set.time && (
-                                <div className="pl-11">
-                                  <span className="text-xs text-cyan-400 bg-cyan-950/30 px-2 py-1 rounded">
-                                    {calculatePace(parseTimeToSeconds(set.time), parseFloat(set.distance))}/{paceUnitLabel(set.unit)}
-                                  </span>
-                                </div>
-                              )}
-                              {restTimer && restTimer.exIdx === exIdx && restTimer.setIdx === setIdx && (
-                                <RestTimerBar
-                                  endsAt={restTimer.endsAt}
-                                  remainingMs={restTimer.remainingMs}
-                                  running={restTimer.running}
-                                  muted={restMuted}
-                                  onAdjust={adjustRestTimer}
-                                  onPauseResume={pauseResumeRestTimer}
-                                  onToggleMute={() => setRestMuted(m => !m)}
-                                  onStop={stopRestTimer}
-                                />
-                              )}
-                            </div>
-                          );
-                        }
-
-                        if (exerciseType === 'bodyweight') {
-                          return (
-                            <div key={setIdx} className={`space-y-0.5 ${set.completed ? 'border-l-2 border-emerald-500 pl-1.5 -ml-1.5' : ''}`}>
-                              <div className={`grid grid-cols-[2.25rem_1fr_1fr_2rem] gap-2 items-center ${set.completed ? 'opacity-60' : ''}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleSetCompleted(exIdx, setIdx)}
-                                  className={`w-9 h-9 rounded-full flex items-center justify-center justify-self-center text-sm font-medium transition-colors ${set.completed ? 'bg-emerald-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'}`}
-                                  title={set.completed ? 'Mark set incomplete' : 'Mark set complete'}
-                                >
-                                  {set.completed ? <Check className="w-4 h-4" /> : setIdx + 1}
-                                </button>
-                                <NumberField
-                                  value={set.reps || ''}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.reps = v; })}
-                                  step={1}
-                                  placeholder="Reps"
-                                  ariaLabel={`Set ${setIdx + 1} reps`}
-                                />
-                                <NumberField
-                                  value={set.holdTime || ''}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.holdTime = v; })}
-                                  step={5}
-                                  placeholder="Hold"
-                                  ariaLabel={`Set ${setIdx + 1} hold time in seconds`}
-                                />
-                                {exercise.sets.length > 1 ? (
-                                  <button
-                                    onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
-                                    className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
-                                    title="Remove set"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                ) : <span />}
-                              </div>
-                              <div className="grid grid-cols-[2.25rem_1fr_1fr_2rem] gap-2">
-                                <span />
-                                <span />
-                                {warmupRpeControls}
-                                <span />
-                              </div>
-                              {restTimer && restTimer.exIdx === exIdx && restTimer.setIdx === setIdx && (
-                                <RestTimerBar
-                                  endsAt={restTimer.endsAt}
-                                  remainingMs={restTimer.remainingMs}
-                                  running={restTimer.running}
-                                  muted={restMuted}
-                                  onAdjust={adjustRestTimer}
-                                  onPauseResume={pauseResumeRestTimer}
-                                  onToggleMute={() => setRestMuted(m => !m)}
-                                  onStop={stopRestTimer}
-                                />
-                              )}
-                            </div>
-                          );
-                        }
-
-                        if (exerciseType === 'tabata') {
-                          // Tabata input fields
-                          const totalSeconds = set.rounds
-                            ? (parseInt(set.rounds, 10) * (parseInt(set.workSeconds || 20, 10) + parseInt(set.restSeconds || 10, 10)) - parseInt(set.restSeconds || 10, 10))
-                            : null;
-                          return (
-                            <div key={setIdx} className={`space-y-1.5 p-2 rounded-lg bg-gray-750/50 border ${set.completed ? 'border-emerald-600/50' : 'border-gray-700'}`}>
-                              <div className={`grid grid-cols-[2.25rem_1fr_2rem] gap-2 items-center ${set.completed ? 'opacity-60' : ''}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleSetCompleted(exIdx, setIdx)}
-                                  className={`w-9 h-9 rounded-full flex items-center justify-center justify-self-center text-sm font-medium transition-colors ${set.completed ? 'bg-emerald-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'}`}
-                                  title={set.completed ? 'Mark set incomplete' : 'Mark set complete'}
-                                >
-                                  {set.completed ? <Check className="w-4 h-4" /> : setIdx + 1}
-                                </button>
-                                <NumberField
-                                  value={set.rounds || ''}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.rounds = v; })}
-                                  step={1}
-                                  placeholder="Rounds"
-                                  ariaLabel={`Set ${setIdx + 1} rounds`}
-                                />
-                                {exercise.sets.length > 1 ? (
-                                  <button
-                                    onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
-                                    className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
-                                    title="Remove set"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                ) : <span />}
-                              </div>
-                              <div className="grid grid-cols-3 gap-2 pl-11">
-                                <NumberField
-                                  value={set.workSeconds || '20'}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.workSeconds = v; })}
-                                  step={5}
-                                  placeholder="Work(s)"
-                                  ariaLabel={`Set ${setIdx + 1} work seconds`}
-                                />
-                                <NumberField
-                                  value={set.restSeconds || '10'}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.restSeconds = v; })}
-                                  step={5}
-                                  placeholder="Rest(s)"
-                                  ariaLabel={`Set ${setIdx + 1} rest seconds`}
-                                />
-                                <NumberField
-                                  value={set.calories || ''}
-                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.calories = v; })}
-                                  step={10}
-                                  placeholder="Cal"
-                                  ariaLabel={`Set ${setIdx + 1} calories`}
-                                />
-                              </div>
-                              {totalSeconds != null && (
-                                <div className="pl-11">
-                                  <span className="text-xs text-orange-400 bg-orange-950/30 px-2 py-1 rounded" title="Total workout time">
-                                    {Math.floor(totalSeconds / 60)}:{(totalSeconds % 60).toString().padStart(2, '0')} total
-                                  </span>
-                                </div>
-                              )}
-                              {restTimer && restTimer.exIdx === exIdx && restTimer.setIdx === setIdx && (
-                                <RestTimerBar
-                                  endsAt={restTimer.endsAt}
-                                  remainingMs={restTimer.remainingMs}
-                                  running={restTimer.running}
-                                  muted={restMuted}
-                                  onAdjust={adjustRestTimer}
-                                  onPauseResume={pauseResumeRestTimer}
-                                  onToggleMute={() => setRestMuted(m => !m)}
-                                  onStop={stopRestTimer}
-                                />
-                              )}
-                            </div>
-                          );
-                        }
-
-                        // Strength input fields
-                        const lookupKey = exercise.tmLink || exercise.name;
-                        const tmData = lookupTrainingMax(lookupKey);
-                        const tmBase = tmData?.trainingMax;
-                        const wNum = parseFloat(set.weight);
-                        const pctOfTM = (tmBase && wNum) ? (wNum / tmBase * 100).toFixed(1).replace(/\.0$/, '') : null;
-
-                        return (
-                          <div key={setIdx} className={`space-y-0.5 ${set.completed ? 'border-l-2 border-emerald-500 pl-1.5 -ml-1.5' : ''}`}>
-                            <div className={`grid grid-cols-[2.25rem_1fr_1fr_2rem] gap-2 items-center ${set.completed ? 'opacity-60' : ''}`}>
-                              <button
-                                type="button"
-                                onClick={() => toggleSetCompleted(exIdx, setIdx)}
-                                className={`w-9 h-9 rounded-full flex items-center justify-center justify-self-center text-sm font-medium transition-colors ${set.completed ? 'bg-emerald-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'}`}
-                                title={set.completed ? 'Mark set incomplete' : 'Mark set complete'}
-                              >
-                                {set.completed ? <Check className="w-4 h-4" /> : setIdx + 1}
-                              </button>
-                              <NumberField
-                                value={set.weight || ''}
-                                onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => {
-                                  s.weight = v;
-                                  s.weightSource = 'manual';
-                                  delete s.tmPct;
-                                })}
-                                step={5}
-                                placeholder="Weight"
-                                ariaLabel={`Set ${setIdx + 1} weight`}
-                              />
-                              <NumberField
-                                value={set.reps || ''}
-                                onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.reps = v; })}
-                                step={1}
-                                placeholder="Reps"
-                                ariaLabel={`Set ${setIdx + 1} reps`}
-                              />
-                              {exercise.sets.length > 1 ? (
-                                <button
-                                  onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
-                                  className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
-                                  title="Remove set"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              ) : <span />}
-                            </div>
-                            {/* Sub-line: always rendered: it carries the warmup toggle and RPE picker,
-                                alongside the optional %TM badge and comparison text. */}
-                            <div className="grid grid-cols-[2.25rem_1fr_1fr_2rem] gap-2">
-                                <span />
-                                <div className="flex items-center gap-2 text-xs">
-                                  {pctOfTM && (
-                                    <span className="text-purple-300" title={`${pctOfTM}% of TM (${tmBase} lb)`}>
-                                      {pctOfTM}%TM
-                                    </span>
-                                  )}
-                                  {comparison === 'improved' && (
-                                    <span className="text-emerald-400" title="Improvement over previous session">↑ improved</span>
-                                  )}
-                                  {comparison === 'matched' && (
-                                    <span className="text-blue-400" title="Matched previous session">✓ matched</span>
-                                  )}
-                                </div>
-                                {warmupRpeControls}
-                                <span />
-                            </div>
-                            {restTimer && restTimer.exIdx === exIdx && restTimer.setIdx === setIdx && (
-                              <RestTimerBar
-                                endsAt={restTimer.endsAt}
-                                remainingMs={restTimer.remainingMs}
-                                running={restTimer.running}
-                                muted={restMuted}
-                                onAdjust={adjustRestTimer}
-                                onPauseResume={pauseResumeRestTimer}
-                                onToggleMute={() => setRestMuted(m => !m)}
-                                onStop={stopRestTimer}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                      <button
-                        onClick={() => {
-                          updateExercise(exIdx, (ex) => {
-                            const exerciseType = ex.type || 'strength';
-                            const lastSet = ex.sets[ex.sets.length - 1];
-                            if (exerciseType === 'bodyweight') {
-                              ex.sets.push({ reps: '', holdTime: '' });
-                            } else if (exerciseType === 'cardio') {
-                              ex.sets.push({ distance: '', time: '', unit: lastSet?.unit || 'miles' });
-                            } else if (exerciseType === 'tabata') {
-                              ex.sets.push({
-                                rounds: '',
-                                workSeconds: lastSet?.workSeconds || '20',
-                                restSeconds: lastSet?.restSeconds || '10',
-                                calories: ''
-                              });
-                            } else {
-                              ex.sets.push({
-                                weight: lastSet?.weight || '',
-                                reps: lastSet?.reps || parseTargetReps(ex.templateReps) || ''
-                              });
-                            }
-                          });
-                        }}
-                        className="w-full py-2.5 px-3 bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm rounded-lg transition-colors flex items-center justify-center gap-2"
-                      >
-                        <Plus className="w-4 h-4" />
-                        Add {(exercise.type || 'strength') === 'cardio' ? 'Entry' : 'Set'}
-                      </button>
-                    </div>
-
-                    {/* Summary Display - Conditional based on type */}
-                    {(() => {
-                      const exerciseType = exercise.type || 'strength';
-
-                      if (exerciseType === 'bodyweight') {
-                        const totalReps = exercise.sets.reduce((sum, s) => sum + (parseInt(s.reps, 10) || 0), 0);
-                        const maxHold = Math.max(0, ...exercise.sets.map(s => parseInt(s.holdTime, 10) || 0));
-
-                        if (totalReps > 0 || maxHold > 0) {
-                          return (
-                            <div className="mt-3 p-2 bg-gray-750 rounded border border-gray-600">
-                              <div className="grid grid-cols-2 gap-2 text-sm">
-                                {totalReps > 0 && (
-                                  <div>
-                                    <span className="text-gray-400">Total Reps:</span>
-                                    <span className="text-violet-400 font-medium ml-2">{totalReps}</span>
-                                  </div>
-                                )}
-                                {maxHold > 0 && (
-                                  <div>
-                                    <span className="text-gray-400">Max Hold:</span>
-                                    <span className="text-violet-400 font-medium ml-2">{maxHold}s</span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }
-
-                      if (exerciseType === 'cardio') {
-                        const totalDistance = calculateTotalDistance(exercise.sets);
-                        const totalDuration = calculateTotalDuration(exercise.sets);
-                        const avgPace = totalDistance > 0 ? calculatePace(totalDuration, totalDistance) : null;
-
-                        if (totalDistance > 0 || totalDuration > 0) {
-                          return (
-                            <div className="mt-3 p-2 bg-gray-750 rounded border border-gray-600">
-                              <div className="grid grid-cols-3 gap-2 text-sm">
-                                <div>
-                                  <span className="text-gray-400">Total Distance:</span>
-                                  <span className="text-gray-200 font-medium ml-2">
-                                    {totalDistance.toFixed(2)} {exercise.sets[0]?.unit || 'mi'}
-                                  </span>
-                                </div>
-                                <div>
-                                  <span className="text-gray-400">Total Time:</span>
-                                  <span className="text-gray-200 font-medium ml-2">
-                                    {formatSecondsToTime(totalDuration)}
-                                  </span>
-                                </div>
-                                {avgPace && (
-                                  <div>
-                                    <span className="text-gray-400">Avg Pace:</span>
-                                    <span className="text-cyan-400 font-medium ml-2">
-                                      {avgPace}/{paceUnitLabel(exercise.sets[0]?.unit)}
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }
-
-                      if (exerciseType === 'tabata') {
-                        // Tabata summary
-                        const totalRounds = exercise.sets.reduce((sum, s) => sum + (parseInt(s.rounds, 10) || 0), 0);
-                        const totalSets = exercise.sets.filter(s => parseInt(s.rounds, 10) > 0).length;
-                        const totalCalories = exercise.sets.reduce((sum, s) => sum + (parseInt(s.calories, 10) || 0), 0);
-
-                        if (totalRounds > 0 || totalCalories > 0) {
-                          return (
-                            <div className="mt-3 p-2 bg-gray-750 rounded border border-gray-600">
-                              <div className="grid grid-cols-2 gap-2 text-sm">
-                                <div>
-                                  <span className="text-gray-400">Total:</span>
-                                  <span className="text-orange-400 font-medium ml-2">
-                                    {totalRounds} rounds / {totalSets} set{totalSets !== 1 ? 's' : ''}
-                                  </span>
-                                </div>
-                                {totalCalories > 0 && (
-                                  <div className="text-right">
-                                    <span className="text-gray-400">Calories:</span>
-                                    <span className="text-orange-400 font-medium ml-2">
-                                      {totalCalories} kcal
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }
-
-                      // Strength volume display
-                      if (currentVolume > 0) {
-                        return (
-                          <div className="mt-3 p-2 bg-gray-750 rounded border border-gray-600">
-                            <div className="flex items-center justify-between text-sm">
-                              <span className="text-gray-400" title="Total weight × reps for this exercise">Current Volume:</span>
-                              <div className="flex items-center gap-2">
-                                <span className="text-gray-200 font-medium">
-                                  {currentVolume.toLocaleString()} lb
-                                </span>
-                                {volumeChange !== null && (
-                                  <span className={`text-xs font-medium ${
-                                    parseFloat(volumeChange) > 0
-                                      ? 'text-emerald-400'
-                                      : parseFloat(volumeChange) < 0
-                                        ? 'text-red-400'
-                                        : 'text-gray-400'
-                                  }`}>
-                                    {parseFloat(volumeChange) > 0 ? '+' : ''}{volumeChange}%
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      }
-                      return null;
-                    })()}
-
-                    {exercise.notes || exercise._notesOpen ? (
-                      <textarea
-                        placeholder="Notes"
-                        autoFocus={exercise._notesOpen && !exercise.notes}
-                        value={exercise.notes || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          updateExercise(exIdx, (ex) => { ex.notes = val; });
-                        }}
-                        onBlur={() => {
-                          if (!exercise.notes) {
-                            updateExercise(exIdx, (ex) => { ex._notesOpen = false; });
-                          }
-                        }}
-                        className="w-full mt-3 px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-sm text-gray-100"
-                        rows={2}
-                      />
-                    ) : (
-                      <button
-                        onClick={() => updateExercise(exIdx, (ex) => { ex._notesOpen = true; })}
-                        className="mt-3 text-xs text-gray-500 hover:text-gray-300 transition-colors"
-                      >
-                        + Add note
-                      </button>
-                    )}
-                    </div>
-                    )}
-                  </div>
-                );
-              })}
-
-              <button
-                onClick={() => {
-                  const newExercises = [...exercises, {
-                    name: 'New Exercise',
-                    type: 'strength',
-                    technique: '',
-                    sets: [{ weight: '', reps: '' }, { weight: '', reps: '' }, { weight: '', reps: '' }],
-                    notes: ''
-                  }];
-                  setExercises(newExercises);
-                  setExpandedExIdx(newExercises.length - 1);
-                }}
-                className="w-full py-3 px-4 bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg font-medium flex items-center justify-center gap-2"
-              >
-                <Plus className="w-5 h-5" />
-                Add Exercise
-              </button>
-            </div>
-
-            {/* Idle "start a rest timer manually" control: only shown when no timer is running.
-                A running timer renders inline under the set row that started it (or, if that
-                row isn't the expanded card, as a chip in the sticky action bar below) instead of
-                a full-width bar here (see restTimer effects above). */}
-            {!restTimer && expandedExIdx != null && exercises[expandedExIdx] && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => startRestTimer(
-                    expandedExIdx,
-                    null,
-                    exercises[expandedExIdx].name,
-                    parseRestSeconds(exercises[expandedExIdx].templateRest) || restDuration
-                  )}
-                  className="flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm rounded-lg transition-colors"
-                  title={`Start ${restDuration}s rest timer`}
-                >
-                  <Timer className="w-4 h-4" />
-                  Start Rest ({restDuration}s)
-                </button>
-                <button
-                  onClick={() => adjustRestDuration(-15)}
-                  className="px-2 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-lg"
-                  title="Decrease default rest duration"
-                >
-                  -15s
-                </button>
-                <button
-                  onClick={() => adjustRestDuration(15)}
-                  className="px-2 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-lg"
-                  title="Increase default rest duration"
-                >
-                  +15s
-                </button>
-              </div>
-            )}
-
-            {/* Sticky action bar: keeps Save reachable without hunting past a long exercise list. */}
-            <div className="sticky bottom-0 -mx-4 md:-mx-6 px-4 md:px-6 py-3 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-center gap-3" style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}>
-            <div className="flex flex-col text-[10px] sm:text-xs text-gray-500 shrink-0 min-w-0 leading-tight">
-              <span>
-                {(() => {
-                  const totalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
-                  const doneSets = exercises.reduce((sum, ex) => sum + ex.sets.filter(s => s.completed).length, 0);
-                  return totalSets > 0 ? `${doneSets}/${totalSets} sets` : null;
-                })()}
-              </span>
-              {/* Says "Draft", never "Saved". This sits inches from the Save button, and reading
-                  it as "already saved" is exactly how a finished session goes unlogged. */}
-              <DraftStatusLabel
-                draftSaving={draftSaving}
-                draftSavedAt={draftSavedAt}
-                timeAgo={timeAgo}
               />
-            </div>
-            {/* Fallback chip: only needed when the inline bar under the owning set row (see the
-                four set-row branches above) isn't on screen: either the timer belongs to a
-                different (collapsed) exercise card than the one currently expanded, or it was
-                started manually via the idle control above (setIdx null, never anchored to a
-                visible row). When restTimer.exIdx === expandedExIdx with a real setIdx, the
-                inline bar already shows it, so this stays hidden to avoid a duplicate countdown. */}
-            {restTimer && (restTimer.exIdx !== expandedExIdx || restTimer.setIdx == null) && (
-              <div className="min-w-0">
-                <RestTimerBar
-                  minimal
-                  endsAt={restTimer.endsAt}
-                  remainingMs={restTimer.remainingMs}
-                  running={restTimer.running}
-                  label={restTimer.exName}
-                  muted={restMuted}
-                  onAdjust={adjustRestTimer}
-                  onPauseResume={pauseResumeRestTimer}
-                  onToggleMute={() => setRestMuted(m => !m)}
-                  onStop={stopRestTimer}
-                />
-              </div>
-            )}
-            {/* Always rendered. This used to be wrapped in `isViewingCurrentBlock &&`, which meant
-                that whenever currentBlock ran ahead of every block with data the button silently
-                vanished: and since saving is the only way to give a block data, the state was a
-                permanent deadlock. Past cycles aren't browsable any more (v2.8), so the gate had
-                nothing left to protect. It's disabled-with-a-reason instead of absent.
-                isPlanningDay flips the primary action to Save Plan: a future day being set up
-                ahead of time must not be one Save Workout press away from hijacking Next up, the
-                week, PRs and TM suggestions. A secondary link still reaches whichever action isn't
-                primary, since a day can legitimately be either (e.g. skipping ahead and actually
-                training it). */}
-            <div className="flex-1 flex flex-col gap-1.5">
-              {isPlanningDay ? (
-                <>
-                  <button
-                    onClick={handleSavePlan}
-                    disabled={!hasSaveableExercise}
-                    title={hasSaveableExercise ? "Save these planned exercises: doesn't count as a workout" : 'Add an exercise before saving'}
-                    className="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700 flex items-center justify-center gap-2 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed"
-                  >
-                    <Save className="w-5 h-5" />
-                    Save Plan
-                  </button>
-                  <button
-                    onClick={handleSaveWorkout}
-                    disabled={!hasSaveableExercise}
-                    title="Already did this today? Log it as a completed workout instead of a plan."
-                    className="text-xs text-gray-400 hover:text-gray-200 underline disabled:text-gray-600 disabled:no-underline disabled:cursor-not-allowed"
-                  >
-                    Log as completed workout
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    onClick={handleSaveWorkout}
-                    disabled={!hasSaveableExercise}
-                    title={hasSaveableExercise ? 'Log this workout' : 'Add an exercise before saving'}
-                    className="w-full bg-emerald-600 text-white py-3 rounded-lg font-medium hover:bg-emerald-700 flex items-center justify-center gap-2 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed"
-                  >
-                    <Save className="w-5 h-5" />
-                    Save Workout
-                  </button>
-                  {/* Only offered while the day has no saved log: once it's a real workout, saving
-                      it as a plan on top would be meaningless. */}
-                  {!workoutLogs[currentLogKey] && (
-                    <button
-                      onClick={handleSavePlan}
-                      disabled={!hasSaveableExercise}
-                      title="Set this up as a plan for later, without logging a workout"
-                      className="text-xs text-purple-400 hover:text-purple-300 underline disabled:text-gray-600 disabled:no-underline disabled:cursor-not-allowed"
-                    >
-                      Save as plan
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-            </div>
-          </div>
+          </ErrorBoundary>
         )}
         </>
         )}

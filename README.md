@@ -30,7 +30,7 @@ A phone-first, local-first periodized workout tracker built with React 19, Vite 
 - **Cycle Rollover:** Clicking **New Cycle** opens the **Roll Training Maxes Forward** modal (+10 lb lower body / +5 lb upper body, or a new cycle PR), keeps per-cycle TM snapshots, and advances to Week 1.
 
 ### Progress, PRs & Exercise Cleanup
-- **Progression Charts (Lazy-Loaded):** Strength defaults to **e1RM** (with **Top Set** and **Volume** toggles), plus **Block Volume by Week** and per-type metrics for cardio, Tabata, and bodyweight. The Progress tab (including Recharts) is code-split via `React.lazy`, cutting initial mobile JavaScript by ~47% gzipped.
+- **Lazy-Loaded Secondary Views & Chunk Recovery:** `ProgressView` (including Recharts) and `TemplateView` are code-split via `React.lazy`, while `LogView` stays eagerly bundled so you can always open and log a workout offline at the gym. Each tab sits inside a compact `ErrorBoundary` that detects offline/stale-deploy chunk-load errors and offers a **Try again** / **Reload app** recovery UI instead of a white screen.
 - **Fuzzy Exercise Search:** Search in Progress combines substring matching with Fuse.js so typos and shorthand still match logged lifts.
 - **Warmup Exclusion:** Warmup sets (`W`) are excluded from volume, PRs, and auto TMs. Checking only a warmup never drops unchecked working sets.
 - **Duplicate Detection & Merge:** Fuzzy token similarity catches spelling variations inline while logging and lets you merge duplicates across logs, PRs, TMs, plans, snapshots, templates, and drafts.

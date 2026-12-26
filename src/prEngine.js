@@ -147,6 +147,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
         : Infinity;
       if (!nextPRs.fastestPace || paceSecondsPerMile < prevFastestPerMile) {
         const displayValue = calculatePace(timeSeconds, distance);
+        const prevUnit = currentPRs?.fastestPace?.unit || unit;
         detected.push({
           type: 'fastestPace',
           exerciseName,
@@ -156,6 +157,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
           unit,
           time: set.time,
           previous: currentPRs?.fastestPace?.value || Infinity,
+          previousUnit: prevUnit,
           date: logDate,
         });
         nextPRs.fastestPace = { value: paceSeconds, displayValue, distance, unit, time: set.time, date: logDate, logKey };

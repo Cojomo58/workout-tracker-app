@@ -21,7 +21,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { DEFAULT_TM_PERCENT, performedSets } from '../workoutPure.js';
+import { DEFAULT_TM_PERCENT, performedSets, paceUnitLabel } from '../workoutPure.js';
 import {
   formatSecondsToTime,
   formatLocalDate,
@@ -367,7 +367,7 @@ export default function ProgressView({
                     <div className="bg-gray-800/60 rounded-lg p-3 border border-gray-700">
                       <div className="text-xs text-gray-400 mb-1">Max Distance</div>
                       <div className="text-lg font-bold text-blue-400">
-                        {selectedPRs.maxDistance.value} {selectedPRs.maxDistance.unit || 'mi'}
+                        {selectedPRs.maxDistance.value} {paceUnitLabel(selectedPRs.maxDistance.unit)}
                       </div>
                       <div className="text-xs text-gray-500">{selectedPRs.maxDistance.date}</div>
                     </div>
@@ -376,7 +376,7 @@ export default function ProgressView({
                     <div className="bg-gray-800/60 rounded-lg p-3 border border-gray-700">
                       <div className="text-xs text-gray-400 mb-1">Fastest Pace</div>
                       <div className="text-lg font-bold text-cyan-400">
-                        {selectedPRs.fastestPace.displayValue}/{selectedPRs.fastestPace.unit === 'km' ? 'km' : 'mi'}
+                        {selectedPRs.fastestPace.displayValue}/{paceUnitLabel(selectedPRs.fastestPace.unit)}
                       </div>
                       <div className="text-xs text-gray-500">{selectedPRs.fastestPace.date}</div>
                     </div>
@@ -483,8 +483,8 @@ export default function ProgressView({
                         if (chartType === 'volume') return [`${value.toLocaleString()} lb`, 'Volume'];
                         if (chartType === 'weight') return [`${value} lb`, 'Top Set'];
                         if (chartType === 'reps') return [`${value}`, 'Max Reps'];
-                        if (chartType === 'distance') return [`${value.toFixed(2)} mi`, 'Distance'];
-                        if (chartType === 'pace') return [`${formatSecondsToTime(Math.round(value))}/mi`, 'Pace'];
+                        if (chartType === 'distance') return [`${value.toFixed(2)} ${paceUnitLabel(selectedHistory?.[0]?.sets?.[0]?.unit)}`, 'Distance'];
+                        if (chartType === 'pace') return [`${formatSecondsToTime(Math.round(value))}/${paceUnitLabel(selectedHistory?.[0]?.sets?.[0]?.unit)}`, 'Pace'];
                         if (chartType === 'duration') return [`${value.toFixed(0)} min`, 'Duration'];
                         if (chartType === 'rounds') return [`${value}`, 'Total Rounds'];
                         if (chartType === 'sets') return [`${value}`, 'Sets Completed'];
@@ -532,10 +532,10 @@ export default function ProgressView({
                         <div key={setIdx} className="text-sm text-gray-300">
                           {entryType === 'cardio' ? (
                             <>
-                              Entry {setIdx + 1}: {set.distance ? `${set.distance} ${set.unit || 'mi'} in ${set.time}` : 'Not logged'}
+                              Entry {setIdx + 1}: {set.distance ? `${set.distance} ${paceUnitLabel(set.unit)} in ${set.time}` : 'Not logged'}
                               {set.distance && set.time && (
                                 <span className="text-cyan-400 ml-2">
-                                  ({calculatePace(parseTimeToSeconds(set.time), parseFloat(set.distance))}/{set.unit === 'km' ? 'km' : 'mi'})
+                                  ({calculatePace(parseTimeToSeconds(set.time), parseFloat(set.distance))}/{paceUnitLabel(set.unit)})
                                 </span>
                               )}
                             </>

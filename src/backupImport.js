@@ -162,8 +162,14 @@ function validateBlocks(blocks) {
 
 function validateSnapshot(snap, cycleKey) {
   if (!isPlainObject(snap)) return `Invalid backup: cycle ${cycleKey} trainingMaxSnapshot must be an object.`;
+  if (badKey(snap)) return `Invalid backup: cycle ${cycleKey} trainingMaxSnapshot contains a key that cannot be imported.`;
   for (const [name, row] of Object.entries(snap)) {
     if (!isPlainObject(row)) return `Invalid backup: cycle ${cycleKey} snapshot for "${name}" must be an object.`;
+    for (const field of ['true1RM', 'trainingMax', 'trainingMaxPercent']) {
+      if (row[field] !== undefined && !isFiniteNumber(row[field])) {
+        return `Invalid backup: cycle ${cycleKey} snapshot for "${name}" has non-numeric ${field}.`;
+      }
+    }
   }
   return null;
 }

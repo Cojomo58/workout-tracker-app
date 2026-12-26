@@ -152,7 +152,7 @@ export function PRCelebrationModal({
                     <p className="font-medium">Fastest Pace!</p>
                     <p className="text-gray-400">
                       {pr.displayValue}/{paceUnitLabel(pr.unit)} for {pr.distance} {paceUnitLabel(pr.unit)}
-                      {pr.previous !== Infinity && pr.previous > 0 && ` (previous: ${formatSecondsToTime(Math.round(pr.previous))}/${paceUnitLabel(pr.unit)})`}
+                      {pr.previous !== Infinity && pr.previous > 0 && ` (previous: ${formatSecondsToTime(Math.round(pr.previous))}/${paceUnitLabel(pr.previousUnit || pr.unit)})`}
                     </p>
                   </>
                 )}
