@@ -59,8 +59,8 @@
   <text x="70" y="222" class="sans sub-desc">Accordion cards, set check, inline rest bar</text>
 
   <rect x="56" y="238" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
-  <text x="70" y="256" class="sans sub-title" fill="#6ee7b7">Progress &amp; PRs</text>
-  <text x="70" y="272" class="sans sub-desc">Recharts e1RM/volume, TM cards, merge tool</text>
+  <text x="70" y="256" class="sans sub-title" fill="#6ee7b7">ProgressView.jsx (Lazy)</text>
+  <text x="70" y="272" class="sans sub-desc">On-demand Recharts, Fuse.js, TM &amp; merge</text>
 
   <rect x="56" y="288" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
   <text x="70" y="306" class="sans sub-title" fill="#6ee7b7">Template &amp; Rollover</text>
@@ -76,12 +76,12 @@
   <text x="430" y="172" class="sans sub-desc">e1RM, auto/manual TMs, lock-safe clock math</text>
 
   <rect x="416" y="188" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
-  <text x="430" y="206" class="mono sub-title" fill="#c4b5fd">prefillWeek.js</text>
-  <text x="430" y="222" class="sans sub-desc">New-week set counts, reps, and %TM loads</text>
+  <text x="430" y="206" class="mono sub-title" fill="#c4b5fd">prEngine.js</text>
+  <text x="430" y="222" class="sans sub-desc">Unified PR engine, history, pace, volume math</text>
 
   <rect x="416" y="238" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
-  <text x="430" y="256" class="mono sub-title" fill="#c4b5fd">backupImport.js</text>
-  <text x="430" y="272" class="sans sub-desc">v2.1 JSON validation + pre-import snapshot</text>
+  <text x="430" y="256" class="mono sub-title" fill="#c4b5fd">prefillWeek.js + backupImport.js</text>
+  <text x="430" y="272" class="sans sub-desc">Wave prefill &amp; v2.1 JSON validation</text>
 
   <rect x="416" y="288" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
   <text x="430" y="306" class="mono sub-title" fill="#c4b5fd">syncStatus.js</text>
@@ -151,7 +151,7 @@
   <rect x="596" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
   <text x="608" y="473" class="sans sub-title" fill="#6ee7b7">Pure Checks (CI)</text>
   <text x="608" y="490" class="mono sub-desc">npm run check:pure</text>
-  <text x="608" y="505" class="sans sub-desc">6 pure test suites</text>
+  <text x="608" y="505" class="sans sub-desc">7 pure test suites</text>
 
   <rect x="757" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
   <text x="769" y="473" class="sans sub-title" fill="#6ee7b7">Playwright E2E</text>

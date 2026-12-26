@@ -10,9 +10,8 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'charts', test: /node_modules[\\/](recharts|d3-|victory-vendor)/ },
-            { name: 'supabase', test: /node_modules[\\/]@supabase/ },
-            { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler|react-is)[\\/]/, priority: 20 },
+            { name: 'supabase', test: /node_modules[\\/]@supabase/, priority: 15 },
           ],
         },
       },

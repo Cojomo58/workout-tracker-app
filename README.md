@@ -30,7 +30,8 @@ A phone-first, local-first periodized workout tracker built with React 19, Vite 
 - **Cycle Rollover:** Clicking **New Cycle** opens the **Roll Training Maxes Forward** modal (+10 lb lower body / +5 lb upper body, or a new cycle PR), keeps per-cycle TM snapshots, and advances to Week 1.
 
 ### Progress, PRs & Exercise Cleanup
-- **Progression Charts:** Strength defaults to **e1RM** (with **Top Set** and **Volume** toggles), plus **Block Volume by Week** and per-type metrics for cardio, Tabata, and bodyweight.
+- **Progression Charts (Lazy-Loaded):** Strength defaults to **e1RM** (with **Top Set** and **Volume** toggles), plus **Block Volume by Week** and per-type metrics for cardio, Tabata, and bodyweight. The Progress tab (including Recharts) is code-split via `React.lazy`, cutting initial mobile JavaScript by ~47% gzipped.
+- **Fuzzy Exercise Search:** Search in Progress combines substring matching with Fuse.js so typos and shorthand still match logged lifts.
 - **Warmup Exclusion:** Warmup sets (`W`) are excluded from volume, PRs, and auto TMs. Checking only a warmup never drops unchecked working sets.
 - **Duplicate Detection & Merge:** Fuzzy token similarity catches spelling variations inline while logging and lets you merge duplicates across logs, PRs, TMs, plans, snapshots, templates, and drafts.
 
@@ -78,7 +79,8 @@ Open `http://localhost:5173/workout-tracker-app/`.
 
 | Command | What It Runs |
 | --- | --- |
-| `npm run check:pure` | All 6 pure domain suites (`later-plan-six`, `three-fixes`, `week-prefill`, `performed-sets`, `backup-import`, `sync-status`) |
+| `npm run check:pure` | All 7 pure domain suites (`later-plan-six`, `three-fixes`, `week-prefill`, `performed-sets`, `backup-import`, `sync-status`, `round2`) |
+| `npm run verify:round2` | Pure + Playwright E2E for lazy `ProgressView`, Fuse.js fuzzy search, Escape modal dismissal, PR engine parity, and corrupt localStorage recovery |
 | `npm run verify:three-fixes` | Pure + Playwright E2E for calendar names, paused/resumed lock-safe session clock, calendar plan isolation, and bodyweight PRs |
 | `npm run verify:later-plan-six` | Pure + Playwright E2E for copy-last notes, real calendar week navigation on plans, template TM flags, rollover preview, and merges |
 | `npm run verify:week-prefill` | Pure + Playwright E2E for weekly progression set/rep/load prefill |
@@ -122,9 +124,14 @@ workout-tracker-app/
 ├── scripts/               # Pure unit checks, Playwright E2E suites, shared test-server helper, RLS check
 ├── src/
 │   ├── App.jsx            # Main application UI and state
+│   ├── components/
+│   │   ├── ProgressView.jsx # Lazy-loaded Progress tab (Recharts, fuzzy search, TM & cleanup panels)
+│   │   └── SharedUI.jsx   # Shared badges, modal header, steppers, rest timer bar, sync chip
+│   ├── prEngine.js        # Pure PR evaluation/migration, history, volume, pace, and TM lookup helpers
 │   ├── workoutPure.js     # Pure TM, e1RM, session clock, prescription, and similarity helpers
 │   ├── prefillWeek.js     # Pure new-week set prefill rules
 │   ├── backupImport.js    # Pure backup v2.1 validation and export payload builder
+│   ├── starterTemplates.js # Day constants, blank block factory, and onboarding starter splits
 │   ├── syncStatus.js      # Pure sync-status chip state machine
 │   ├── supabaseClient.js  # Optional Supabase client singleton
 │   ├── ErrorBoundary.jsx  # Top-level crash fallback

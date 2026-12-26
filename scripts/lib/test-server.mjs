@@ -22,7 +22,7 @@ export function startViteServer({ repoRoot, port, env = {} }) {
   const viteBin = path.join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
   return spawn(
     process.execPath,
-    [viteBin, '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
+    [viteBin, '--port', String(port), '--host', '127.0.0.1', '--strictPort', '--bypass-lock'],
     {
       cwd: repoRoot,
       env: { ...process.env, ...env },
