@@ -20,12 +20,15 @@ workout-tracker-app/
 ├── docs/diagrams/         # Standalone SVG architecture and workout flow diagrams
 ├── public/                # Web manifest and PWA icons
 ├── src/
-│   ├── App.jsx            # Main component (state, calendar, log view, template editor, modals)
+│   ├── App.jsx            # Main shell (state, sync, log view, draft flush, memoized lookups)
 │   ├── components/
-│   │   ├── ProgressView.jsx # Lazy-loaded Progress tab (Recharts, Fuse.js search, TM & cleanup)
-│   │   └── SharedUI.jsx   # SyncStatusChip, ExerciseTypeBadge, ModalHeader, AuthFeedback, NumberField, RestTimerBar
-│   ├── prEngine.js        # Unified PR engine, history, progression, volume, pace, TM lookup, date/time formatters
-│   ├── workoutPure.js     # Pure training-max, prescription, session clock, and exercise-similarity helpers
+│   │   ├── CalendarView.jsx  # Calendar tab (cycle header, week nav, uncommitted drafts, day cards)
+│   │   ├── TemplateView.jsx  # Lazy-loaded Template editor tab (block settings, waves, backup/reset)
+│   │   ├── ProgressView.jsx  # Lazy-loaded Progress tab (Recharts, Fuse.js search, TM & cleanup)
+│   │   ├── WorkoutModals.jsx # Exit, PR, TM suggestion, rollover, TM, auth, import, onboarding modals
+│   │   └── SharedUI.jsx      # SyncStatusChip, ExerciseTypeBadge, ModalHeader, AuthFeedback, NumberField, RestTimerBar, SessionClockDisplay, DraftStatusLabel
+│   ├── prEngine.js        # Unified PR engine (cross-unit cardio), history, progression, volume, pace, TM lookup, date/time formatters
+│   ├── workoutPure.js     # Pure training-max, prescription, session clock, date/slot helpers, previous-session map, metadata cascades, similarity helpers
 │   ├── prefillWeek.js     # Pure new-week set prefill rules
 │   ├── backupImport.js    # Pure backup v2.1 validation and export payload builder
 │   ├── starterTemplates.js # ALL_DAYS, DAY_LABELS, createEmptyBlock, STARTER_TEMPLATES

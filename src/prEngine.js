@@ -4,6 +4,7 @@ import {
   performedSets,
   estimate1RM,
   findSimilarExercise,
+  distanceToMiles,
 } from './workoutPure.js';
 
 export function formatSecondsToTime(seconds) {
@@ -118,9 +119,14 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
       if (!distance || distance <= 0 || !timeSeconds) return;
 
       const unit = set.unit || 'miles';
+      const normalizedMiles = distanceToMiles(distance, unit);
       const paceSeconds = timeSeconds / distance;
+      const paceSecondsPerMile = normalizedMiles > 0 ? timeSeconds / normalizedMiles : paceSeconds;
 
-      if (!nextPRs.maxDistance || distance > nextPRs.maxDistance.value) {
+      const prevMaxMiles = nextPRs.maxDistance
+        ? distanceToMiles(nextPRs.maxDistance.value, nextPRs.maxDistance.unit || 'miles')
+        : 0;
+      if (!nextPRs.maxDistance || normalizedMiles > prevMaxMiles) {
         detected.push({
           type: 'maxDistance',
           exerciseName,
@@ -128,12 +134,18 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
           unit,
           time: set.time,
           previous: currentPRs?.maxDistance?.value || 0,
+          previousUnit: currentPRs?.maxDistance?.unit || unit,
           date: logDate,
         });
         nextPRs.maxDistance = { value: distance, unit, time: set.time, date: logDate, logKey };
       }
 
-      if (!nextPRs.fastestPace || paceSeconds < nextPRs.fastestPace.value) {
+      const prevFastestPerMile = nextPRs.fastestPace
+        ? (nextPRs.fastestPace.distance && nextPRs.fastestPace.time
+          ? parseTimeToSeconds(nextPRs.fastestPace.time) / distanceToMiles(nextPRs.fastestPace.distance, nextPRs.fastestPace.unit || 'miles')
+          : nextPRs.fastestPace.value)
+        : Infinity;
+      if (!nextPRs.fastestPace || paceSecondsPerMile < prevFastestPerMile) {
         const displayValue = calculatePace(timeSeconds, distance);
         detected.push({
           type: 'fastestPace',

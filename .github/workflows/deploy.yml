@@ -34,7 +34,10 @@ jobs:
         run: npm ci
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        
+
+      - name: Pure checks
+        run: npm run check:pure
+
       - name: Build
         run: npm run build
         env:
