@@ -4,69 +4,30 @@
  * Usage: node scripts/backup-import/run.mjs
  */
 
-import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { runNodeScript, startViteServer, stopViteServer, waitForServer } from '../lib/test-server.mjs';
 import { runE2E } from './e2e.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 const PORT = 5219;
 
-function runPure() {
-  return new Promise((resolve) => {
-    const child = spawn('node', ['scripts/backup-import/pure-checks.mjs'], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-    });
-    child.on('exit', (code) => resolve(code === 0));
-  });
-}
-
-function startDevServer() {
-  return spawn('npx', ['vite', '--port', String(PORT), '--host', '127.0.0.1'], {
-    cwd: repoRoot,
-    env: { ...process.env, VITE_TEST_HOOKS: '1' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
-  });
-}
-
-function stopDevServer(dev) {
-  if (!dev?.pid) return;
-  try {
-    process.kill(-dev.pid, 'SIGTERM');
-  } catch {
-    dev.kill('SIGTERM');
-  }
-}
-
-async function waitForServer(ms = 20000) {
-  const start = Date.now();
-  while (Date.now() - start < ms) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/workout-tracker-app/`);
-      if (res.ok) return true;
-    } catch { /* retry */ }
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  return false;
-}
-
 async function main() {
-  const pureOk = await runPure();
-  const dev = startDevServer();
+  const pureOk = await runNodeScript(repoRoot, 'scripts/backup-import/pure-checks.mjs');
+  const dev = startViteServer({ repoRoot, port: PORT, env: { VITE_TEST_HOOKS: '1' } });
   let e2eResults = [];
   let serverLog = '';
   dev.stdout.on('data', (chunk) => { serverLog += chunk.toString(); });
   dev.stderr.on('data', (chunk) => { serverLog += chunk.toString(); });
   try {
-    const up = await waitForServer();
+    const url = `http://127.0.0.1:${PORT}/workout-tracker-app/`;
+    const up = await waitForServer(url);
     if (!up) throw new Error(`dev server did not start\n${serverLog}`);
-    process.env.VERIFY_BASE_URL = `http://127.0.0.1:${PORT}/workout-tracker-app/`;
+    process.env.VERIFY_BASE_URL = url;
     e2eResults = await runE2E();
   } finally {
-    stopDevServer(dev);
+    stopViteServer(dev);
   }
 
   const e2eFailed = e2eResults.filter((row) => !row.pass);

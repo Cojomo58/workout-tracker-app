@@ -1,222 +1,139 @@
 # Workout Tracker
 
-A comprehensive periodized workout tracking application built with React. Track your strength training, cardio, Tabata, and bodyweight workouts, monitor personal records, visualize progression with charts, and fully customize your training templates.
+A phone-first, local-first periodized workout tracker built with React 19, Vite 8, and Tailwind CSS 4. Log strength, cardio, Tabata/HIIT, and bodyweight sessions, program percentage waves from per-exercise training maxes, plan future days without polluting your logs, and optionally sync across devices with Supabase.
 
-## Features
+**Live App (GitHub Pages):** [https://cojomo58.github.io/workout-tracker-app/](https://cojomo58.github.io/workout-tracker-app/)
 
-### Core Tracking
-- **Calendar View**: Weekly workout planning with customizable training blocks
-- **Exercise Logging**: Track weight, reps, and sets for each exercise
-- **Multi-Block Cycles**: Organize training into named cycles; browse historical blocks (read-only) with left/right navigation
+## Architecture
 
-### Workout Types
-- **Strength Training**: Track weight and reps with volume calculations
-- **Cardio**: Track distance, time, and pace
-- **Tabata/HIIT**: Track rounds completed with customizable work/rest intervals (default 20s/10s)
-- **Bodyweight**: Track reps and hold time for exercises like push-ups, planks, and pull-ups
+![Workout Tracker Architecture](docs/diagrams/architecture.svg)
 
-### Training Max System
-- **Per-Exercise Training Maxes**: Set a true 1RM and configure a training max percentage (default 90%)
-- **Auto-Fill Weights**: Exercises with a `% of TM` set in the template get weights pre-filled when you open a workout
-- **TM Linking**: Explicitly link a template exercise to any training max by name (bypasses name-matching)
-- **Live % Display**: Weight input shows your current % of training max as you type
-- **Epley 1RM Calculator**: Calculate estimated 1RM from any weight × reps combination
-- **Set from PRs**: "Set as Training Max" button on estimated 1RM PR cards
+## Logging & Planning Flow
 
-### Progressive Overload System
-- **Previous Session Display**: See your last workout data while logging
-- **Real-time Volume Calculation**: Track total volume (weight × reps) per exercise and workout
-- **Volume Comparison**: Percentage change vs previous session
-- **Visual Indicators**: Improvement arrows and match indicators for each set
+![Workout Logging and Planning Flow](docs/diagrams/workout-flow.svg)
 
-### Personal Records (PRs)
-- **Automatic PR Detection**: System detects new PRs when you save a workout
-- **Strength PRs**: Max weight, max volume, max reps at weight, estimated 1RM
-- **Cardio PRs**: Max distance, fastest pace, longest duration
-- **Tabata PRs**: Most rounds, most sets in a session
-- **Bodyweight PRs**: Max reps, longest hold time
-- **PR Celebration Modal**: Get notified when you hit new records
-- **PR Dashboard**: View all your personal records in the Progress tab
+## Key Features
 
-### Progress Visualization
-- **Interactive Charts**: View progression over time for any exercise
-- **Exercise Search**: Fuzzy search to find any exercise and see its complete history
-- **Chart Type Selector**: Switch between metrics based on exercise type
-  - Strength: Weight, Volume, Reps
-  - Cardio: Distance, Pace, Duration
-  - Tabata: Rounds, Sets
-- **Training Maxes Panel**: View and manage all training maxes in one place
+### Phone-First Logging & Lock-Safe Timers
+- **Accordion Exercise Cards:** Opens directly to the first exercise with an unchecked set, with one-row set grids sized for phone screens and `+/-` numeric steppers (`inputMode="decimal"`).
+- **Timestamp-Based Session Clock:** Elapsed session time is derived from persisted wall-clock timestamps (`startedAt`, `accumulatedMs`, `running`, `seeded`), never from a background tick counter. Locking your phone between sets or reloading the page stays accurate. Opening a saved log seeds a paused clock from its recorded duration that can be resumed, paused, or saved without drift.
+- **Per-Set Rest Timer:** Wall-clock `endsAt` countdown anchored inline under the set that triggered it, with a compact sticky-footer chip when that card is collapsed. No screen wake locks are used.
+- **Draft Autosave & Verified Saves:** Edits autosave to `workout-drafts` (500ms debounce plus `visibilitychange` / `pagehide` flush). Pressing **Save Workout** verifies the `localStorage` write before discarding the draft.
 
-### Template Editor
-- **Full Customization**: Edit block name, weeks, and workout days
-- **Add/Remove Days**: Configure which days you train
-- **Exercise Templates**: Set up default exercises with sets, reps, technique, rest times, and % of training max
-- **TM Linking**: Link any template exercise to a specific training max
-- **Multiple Workout Types**: Support for strength, cardio, Tabata, and bodyweight exercises
-- **Full Reset (Keep PRs)**: Clear all logs, template, and training maxes while preserving personal records
+### Planning Ahead vs. Logging
+- **Planning a Future Day Is Not a Workout:** Navigating ahead in the Calendar opens future unlogged days in **Planning Mode** (`Save Plan`), saving exercises under `blockMetadata[block].plans` without creating a log, moving the **Next up** slot, recording PRs, or starting a session clock.
+- **Automatic Flip to Training:** Checking any set complete on a planned day flips it cleanly into live logging mode.
 
-### Quick Actions
-- **Copy Last Session**: One-click to copy previous workout data
-- **Add/Remove Sets**: Easily adjust sets during workout
-- **Add/Remove Exercises**: Modify workouts on the fly
+### Training Maxes, Waves & Cycle Rollover
+- **Auto & Manual Training Maxes:** Logged strength exercises (working sets of 12 reps or fewer) automatically get an Epley-based auto TM. Editing a TM switches it to manual control so future raises are suggested in a confirmation modal instead of applied silently.
+- **Weekly Wave Programming:** Per-exercise `weeklyProgression` overrides sets, reps, and `% of TM` by week. New-week prefill aligns set counts and reps to the open week's prescription while computing rounded 2.5 lb working loads.
+- **Cycle Rollover:** Clicking **New Cycle** opens the **Roll Training Maxes Forward** modal (+10 lb lower body / +5 lb upper body, or a new cycle PR), keeps per-cycle TM snapshots, and advances to Week 1.
 
-### Data Management
-- **Cloud Sync**: Optional Supabase integration to sync data across devices
-- **Local Storage**: All data saved in browser (no account needed)
-- **Export/Import**: Backup and restore your data as JSON
-- **Offline Support**: Works without internet connection
-- **Guest Mode**: Full functionality without signing in
+### Progress, PRs & Exercise Cleanup
+- **Progression Charts:** Strength defaults to **e1RM** (with **Top Set** and **Volume** toggles), plus **Block Volume by Week** and per-type metrics for cardio, Tabata, and bodyweight.
+- **Warmup Exclusion:** Warmup sets (`W`) are excluded from volume, PRs, and auto TMs. Checking only a warmup never drops unchecked working sets.
+- **Duplicate Detection & Merge:** Fuzzy token similarity catches spelling variations inline while logging and lets you merge duplicates across logs, PRs, TMs, plans, snapshots, templates, and drafts.
 
-### UI Features
-- **Helpful Tooltips**: Hover over elements for quick explanations
-- **Dark Theme**: Easy on the eyes during workouts
+### Data Management & Optional Cloud Sync
+- **Guest Mode by Default:** Works 100% offline with `localStorage` when Supabase is not configured.
+- **Optional Supabase Sync:** Debounced 1s cloud upserts to a single `user_data` JSONB row per user protected by Row Level Security (`auth.uid() = id`), with a header status chip (`Guest`, `Synced`, `Pending`, `Error`, `Signed out`) and an offline pending marker so stale cloud rows never overwrite unsynced phone saves.
+- **Safe Backup & Restore (v2.1):** Validates JSON shape before replacing data and saves a pre-import backup automatically.
 
-## Getting Started
+## Phone-First Design Rules
+
+1. **No screen wake locks or locked-screen interval assumptions:** Cory locks his phone between sets. Both the session clock and rest timer persist timestamps in `localStorage` and compute elapsed/remaining time from `Date.now()` on render and unlock.
+2. **Planning is separate from logging:** Future-day plans live in `blockMetadata[block].plans` and never touch `workoutLogs`, `personalRecords`, or `nextUpSlot`.
+3. **Local-first durability:** Writes verify `localStorage` first; cloud sync runs asynchronously behind a pending-sync guard.
+
+## Data Model Overview
+
+| Storage Key | Scope | Purpose |
+| --- | --- | --- |
+| `workout-logs` | All cycles | Committed sessions keyed by `block{N}-week{W}-{day}`, including `durationSeconds` and `prsHit` |
+| `workout-blocks` | Shared template | Active training template (`blocks[0]`) with per-day exercises and `weeklyProgression` rows |
+| `block-metadata` | Per cycle | Cycle names, `startDate`, `currentWeek`, `trainingMaxSnapshot`, and future-day `plans` |
+| `training-maxes` | Global | Per-exercise `true1RM`, `trainingMaxPercent`, rounded `trainingMax`, `auto` flag, and `history` |
+| `personal-records` | Global | All-time PRs across strength, cardio, Tabata, and bodyweight |
+| `workout-drafts` | Device local | Unsaved in-progress edits keyed by log key (pruned after 60 days) |
+| `workout-session-timer` | Device local | Wall-clock session timer `{ logKey, startedAt, accumulatedMs, running, seeded }` |
+| `rest-timer` / `rest-timer-muted` | Device local | Wall-clock rest countdown `{ exIdx, setIdx, exName, endsAt, running, remainingMs }` and mute flag |
+| `cloud-sync-pending` | Device local | `<userId>|<timestamp>` marker protecting unsynced local saves from stale cloud overwrites |
+
+## Local Development, Tests & Build
 
 ### Prerequisites
+- Node.js 20.19+ or 22.12+ (Vite 8 / Rolldown)
+- npm
 
-- Node.js 20.19+ or 22.12+ (required by Vite 8 / Rolldown)
-- npm (comes with Node.js)
+### Install & Run
+```bash
+git clone https://github.com/Cojomo58/workout-tracker-app.git
+cd workout-tracker-app
+npm ci
+npm run dev
+```
+Open `http://localhost:5173/workout-tracker-app/`.
 
-### Installation
+### Test & Build Commands
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/Cojomo58/workout-tracker-app.git
-   cd workout-tracker-app
-   ```
+| Command | What It Runs |
+| --- | --- |
+| `npm run check:pure` | All 6 pure domain suites (`later-plan-six`, `three-fixes`, `week-prefill`, `performed-sets`, `backup-import`, `sync-status`) |
+| `npm run verify:three-fixes` | Pure + Playwright E2E for calendar names, paused/resumed lock-safe session clock, calendar plan isolation, and bodyweight PRs |
+| `npm run verify:later-plan-six` | Pure + Playwright E2E for copy-last notes, real calendar week navigation on plans, template TM flags, rollover preview, and merges |
+| `npm run verify:week-prefill` | Pure + Playwright E2E for weekly progression set/rep/load prefill |
+| `npm run verify:performed-sets` | Pure + Playwright E2E for warmup exclusion and working-set volume |
+| `npm run verify:backup-import` | Pure + Playwright E2E for backup validation, pre-import backup, and v2.1 round-trip |
+| `npm run verify:sync-status` | Pure + Playwright E2E for Guest, Synced, Pending, Error, and Signed-out states |
+| `npm run verify:auth-form` | Playwright E2E for password-manager attributes, sign-up gating, and password reset |
+| `npm run verify:rls` | Live Supabase anon-key Row Level Security check (requires `.env.local`) |
+| `npm run build` | Production build to `dist/` with chunked vendor bundles |
+| `npm run preview` | Preview the production build locally |
 
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
+Playwright browser tests require Chromium installed once (`npx playwright install chromium`).
 
-3. **Start the development server**
-   ```bash
-   npm run dev
-   ```
+## Optional Cloud Sync Setup (Supabase)
 
-4. **Open your browser**
-   - Navigate to `http://localhost:5173`
-
-## How to Use
-
-### Setting Up Your Template
-
-1. Go to **Edit Template** tab
-2. Set your block name and number of weeks
-3. Add workout days (Monday–Sunday)
-4. Add exercises to each day with sets, reps, rest times, and optionally a `% of TM`
-
-### Setting Up Training Maxes
-
-1. Go to **Progress** tab → **Training Maxes** panel
-2. Click **+ Add Training Max**
-3. Enter your true 1RM (or use the Epley calculator from a recent lift)
-4. Set your training max percentage (default 90%)
-5. In the template editor, set `% of TM` on any exercise to auto-fill weights when logging
-
-### Logging a Workout
-
-1. Go to **Calendar** tab
-2. Select the current week
-3. Click on a day to open the workout log
-4. Previous session data will display automatically
-5. Select exercise type (Strength, Cardio, Tabata, or Bodyweight)
-6. Enter your data:
-   - **Strength**: Weight and reps for each set
-   - **Cardio**: Distance and time for each entry
-   - **Tabata**: Rounds completed with work/rest intervals
-   - **Bodyweight**: Reps and/or hold time
-7. Click **Save Workout** when done
-
-### Managing Training Cycles
-
-- Click **+ New Block** in the Calendar header to start a fresh training cycle
-- Use the **←** / **→** arrows to navigate between past and current blocks
-- Historical blocks are read-only (shown with an amber banner)
-- Each block can have its own name set in the Template editor
-
-### Viewing Progress
-
-1. Go to **Progress** tab
-2. See workout stats and PR dashboard
-3. Search for any exercise to see:
-   - Progression charts
-   - Complete session history
-   - Personal records
-
-### Cloud Sync (Optional)
-
-To sync your workout data across devices:
-
-1. Create a free account at [supabase.com](https://supabase.com)
-2. Create a new project. The table, row level security policies, and `updated_at` trigger are in [`supabase/schema.sql`](supabase/schema.sql). Before you run that file, run the read-only catalog queries in its "Diff before you apply" comment and compare them with the file. A brand new project has an empty `public` schema, so the comparison is empty and the file is the setup. A project that already has `user_data` already has columns, policies, and an `updated_at` trigger: run the file only after that diff matches, or after you accept each difference. `CREATE TABLE IF NOT EXISTS` will not add a missing foreign key or change an existing column, and the policy and trigger blocks will not replace a wider policy or a trigger that already sets `updated_at`.
-3. Enable Email auth in Authentication > Providers. Leave email confirmation off if you want `npm run verify:rls` to sign up its two check users.
-4. Create a `.env.local` file in the project root:
-   ```
+1. Create a project at [supabase.com](https://supabase.com) and inspect [`supabase/schema.sql`](supabase/schema.sql). Run the read-only catalog diff queries in its header before applying to an existing database.
+2. Enable Email auth under **Authentication > Providers**.
+3. Create `.env.local` in the repo root (gitignored):
+   ```env
    VITE_SUPABASE_URL=https://your-project.supabase.co
    VITE_SUPABASE_ANON_KEY=your-anon-key
    # VITE_ALLOW_SIGNUP=true
    ```
-5. Restart the dev server. A **Login** button appears in the header when Supabase is configured.
-6. Sign in with your email. Your data syncs automatically. **Forgot password?** emails you a reset link. After you open that link, the app asks for a new password.
-7. Sign-up stays hidden unless `.env.local` contains `VITE_ALLOW_SIGNUP=true` and you restart the dev server. Leave that variable unset for the GitHub Pages build so the public site cannot create accounts.
-8. Run `npm run verify:rls`. It uses only the anon key. It signs up two users and checks that user A reads 0 rows for user B and that user A's upsert of user B's id fails. Each run leaves those two auth users (email prefix `rls-verify-`) after it deletes their `user_data` rows. Remove the users in Authentication > Users. The auth API returns 405 for self-delete.
+4. Restart `npm run dev`. Leave `VITE_ALLOW_SIGNUP` unset on public builds so GitHub Pages stays sign-in only.
+5. Run `npm run verify:rls` to verify two users cannot read or overwrite each other's `user_data` rows (then remove the two `rls-verify-` users in **Authentication > Users**).
 
-Without Supabase configured, the app works exactly as before with localStorage only.
+## GitHub Pages Deployment
 
-### Backing Up Data
+This app deploys exclusively to **GitHub Pages** via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
-1. Click **Backup/Restore** button
-2. Click **Export Data** to download JSON backup
-3. To restore: Click **Import Data** and select backup file
-
-Export/import works regardless of whether you're signed in.
-
-## Tech Stack
-
-- **React 19**: UI framework
-- **Vite 8** (Rolldown): Build tool and dev server
-- **Tailwind CSS 4.3**: Styling (Vite plugin, CSS-based config via `@theme`)
-- **Recharts**: Progress visualization charts
-- **Lucide React 1.x**: Icons
-- **Fuse.js**: Fuzzy search for exercise names
-- **Supabase**: Auth + PostgreSQL cloud sync (optional)
-- **localStorage**: Offline data persistence
+1. Every pull request targeting `main` runs [`.github/workflows/pr-check.yml`](.github/workflows/pr-check.yml): `npm ci`, `npm run check:pure`, `npm audit` report, and `npm run build`.
+2. Every push to `main` builds `dist/` with `base: '/workout-tracker-app/'`, injects optional repository variables (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`), uploads the Pages artifact, and deploys to [https://cojomo58.github.io/workout-tracker-app/](https://cojomo58.github.io/workout-tracker-app/).
 
 ## Project Structure
 
 ```
 workout-tracker-app/
+├── .github/workflows/     # PR Check (pure checks + build) and GitHub Pages deploy
+├── docs/diagrams/         # Standalone SVG architecture and workout flow diagrams
+├── public/                # Web manifest and PWA icons
+├── scripts/               # Pure unit checks, Playwright E2E suites, shared test-server helper, RLS check
 ├── src/
-│   ├── App.jsx            # Main application component
-│   ├── supabaseClient.js  # Supabase client singleton
-│   ├── main.jsx           # Application entry point
-│   └── index.css          # Tailwind import + @theme (custom colors/animations)
-├── supabase/schema.sql    # user_data DDL, row level security, updated_at trigger
-├── scripts/verify-rls.mjs # anon-key check: one user cannot read or upsert another's row
-├── .env.local             # Supabase credentials (gitignored)
-├── index.html             # HTML template
-├── package.json           # Dependencies and scripts
-└── vite.config.js         # Vite + @tailwindcss/vite plugin configuration
+│   ├── App.jsx            # Main application UI and state
+│   ├── workoutPure.js     # Pure TM, e1RM, session clock, prescription, and similarity helpers
+│   ├── prefillWeek.js     # Pure new-week set prefill rules
+│   ├── backupImport.js    # Pure backup v2.1 validation and export payload builder
+│   ├── syncStatus.js      # Pure sync-status chip state machine
+│   ├── supabaseClient.js  # Optional Supabase client singleton
+│   ├── ErrorBoundary.jsx  # Top-level crash fallback
+│   ├── main.jsx           # React entry point
+│   └── index.css          # Tailwind CSS 4 import + @theme tokens
+├── supabase/schema.sql    # user_data DDL, RLS policies, and updated_at trigger
+└── vite.config.js         # Vite 8 + Tailwind 4 + Rolldown chunk splitting
 ```
-
-## Environment Variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `VITE_SUPABASE_URL` | No | Supabase project URL |
-| `VITE_SUPABASE_ANON_KEY` | No | Supabase anon/public API key |
-| `VITE_ALLOW_SIGNUP` | No | Set to `true` to show sign-up. Off when unset. |
-
-## Scripts
-
-- `npm run dev` - Start development server
-- `npm run build` - Build for production
-- `npm run preview` - Preview production build
-- `npm run verify:rls` - Check row level security with the anon key (see Cloud Sync)
 
 ## License
 
-MIT License - feel free to use this project for your own workout tracking!
+MIT

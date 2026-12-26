@@ -56,11 +56,119 @@ export const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts
   };
 };
 
+export const MAX_RUNNING_SESSION_MS = 6 * 60 * 60 * 1000;
+
 export function elapsedSessionMs(timer, now) {
   if (!timer) return 0;
-  const accumulated = Number(timer.accumulatedMs) || 0;
-  if (timer.running && timer.startedAt) return accumulated + Math.max(0, now - timer.startedAt);
+  const accumulated = Math.max(0, Number(timer.accumulatedMs) || 0);
+  if (timer.running && typeof timer.startedAt === 'number' && Number.isFinite(timer.startedAt)) {
+    return accumulated + Math.max(0, now - timer.startedAt);
+  }
   return accumulated;
+}
+
+export function createSessionTimer(logKey, { savedDurationSeconds = null, now = Date.now() } = {}) {
+  if (savedDurationSeconds != null) {
+    const secs = Math.max(0, Math.round(Number(savedDurationSeconds) || 0));
+    return {
+      logKey,
+      startedAt: null,
+      accumulatedMs: secs * 1000,
+      running: false,
+      seeded: true,
+    };
+  }
+  return {
+    logKey,
+    startedAt: now,
+    accumulatedMs: 0,
+    running: true,
+    seeded: false,
+  };
+}
+
+export function pauseSessionTimer(timer, now = Date.now()) {
+  if (!timer) return timer;
+  return {
+    ...timer,
+    running: false,
+    seeded: false,
+    accumulatedMs: elapsedSessionMs(timer, now),
+    startedAt: null,
+  };
+}
+
+export function resumeSessionTimer(timer, now = Date.now()) {
+  if (!timer) return timer;
+  if (timer.running && typeof timer.startedAt === 'number' && Number.isFinite(timer.startedAt)) {
+    return { ...timer, seeded: false };
+  }
+  return {
+    ...timer,
+    running: true,
+    seeded: false,
+    accumulatedMs: Math.max(0, Number(timer.accumulatedMs) || 0),
+    startedAt: now,
+  };
+}
+
+export function toggleSessionTimer(timer, now = Date.now()) {
+  if (!timer) return timer;
+  return timer.running ? pauseSessionTimer(timer, now) : resumeSessionTimer(timer, now);
+}
+
+export function resetSessionTimer(timer, now = Date.now()) {
+  if (!timer) return timer;
+  return {
+    ...timer,
+    startedAt: now,
+    accumulatedMs: 0,
+    running: true,
+    seeded: false,
+  };
+}
+
+// Rehydrate a persisted session clock from storage without relying on background intervals.
+// Elapsed time is derived strictly from wall-clock timestamps, so locking or reloading the phone
+// stays accurate. A running clock over 6 hours is restored paused so an abandoned tab cannot climb
+// indefinitely.
+export function restoreSessionTimer(parsed, now = Date.now(), maxRunningMs = MAX_RUNNING_SESSION_MS) {
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.logKey !== 'string' || !parsed.logKey.trim()) {
+    return null;
+  }
+  const accumulatedMs = Math.max(0, Number(parsed.accumulatedMs) || 0);
+  const running = !!parsed.running;
+  const startedAt = typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt)
+    ? parsed.startedAt
+    : null;
+
+  if (running && startedAt !== null) {
+    const elapsed = accumulatedMs + Math.max(0, now - startedAt);
+    if (elapsed > maxRunningMs) {
+      return {
+        logKey: parsed.logKey,
+        startedAt: null,
+        accumulatedMs: elapsed,
+        running: false,
+        seeded: false,
+      };
+    }
+    return {
+      logKey: parsed.logKey,
+      startedAt,
+      accumulatedMs,
+      running: true,
+      seeded: false,
+    };
+  }
+
+  return {
+    logKey: parsed.logKey,
+    startedAt: null,
+    accumulatedMs,
+    running: false,
+    seeded: !!parsed.seeded,
+  };
 }
 
 export function durationSecondsForLog(timer, logKey, now, existingSeconds) {
@@ -75,6 +183,40 @@ export function sessionClockAction({ isAhead, hasSavedLog, draftHasCompletedSets
   if (hasSavedLog) return 'seed';
   if (isAhead && !draftHasCompletedSets) return 'skip';
   return 'start';
+}
+
+// Parse a template rest string like "2-3 min", "90 sec", or "45s" into seconds.
+export function parseRestSeconds(restStr) {
+  if (!restStr) return null;
+  const s = String(restStr).toLowerCase().trim();
+  const match = s.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return null;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (/\d\s*s(?:ec|ecs|econds?)?\b/.test(s) || /\bsec(?:s|onds?)?\b/.test(s)) {
+    return Math.round(num);
+  }
+  return Math.round(num * 60);
+}
+
+// Parse a YYYY-MM-DD date string as local midnight to avoid UTC off-by-one shifts.
+export function parseLocalDate(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const part = dateStr.split('T')[0];
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(part);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function highestBlockNumber(logs, blockMetadata) {
+  const fromLogs = Object.keys(logs || {})
+    .map(k => parseInt(k.match(/^block(\d+)-/)?.[1], 10))
+    .filter(Number.isFinite);
+  const fromMeta = Object.keys(blockMetadata || {})
+    .map(Number)
+    .filter(n => Number.isFinite(n) && n >= 1);
+  return Math.max(1, ...fromLogs, ...fromMeta);
 }
 
 export function exercisesForDayCard(templateExercises, savedExercises) {
@@ -150,7 +292,7 @@ export const findSimilarExercise = (name, candidates, threshold = 0.6) => {
   let best = null;
   candidates.forEach((candidate) => {
     if (!candidate) return;
-    if (candidate.toLowerCase().trim() === target) return; // identical spelling — not a "duplicate variation"
+    if (candidate.toLowerCase().trim() === target) return; // identical spelling, not a duplicate variation
     const score = exerciseSimilarity(name, candidate);
     if (score >= threshold && (!best || score > best.score)) {
       best = { name: candidate, score };
@@ -200,7 +342,7 @@ export const estimate1RM = (weight, reps) => {
 };
 
 // Fuzzy matching alone says "Bench Press" ~ "Dumbbell Bench Press" (Jaccard 0.67). Fine for a
-// suggestion the user confirms, wrong for a silent write — a barbell 1RM would raise the dumbbell TM.
+// suggestion the user confirms, wrong for a silent write: a barbell 1RM would raise the dumbbell TM.
 // The auto path therefore also requires the same equipment tokens (none counts as its own kind).
 const EQUIPMENT_TOKENS = new Set(['dumbbell', 'barbell', 'kettlebell', 'cable', 'machine', 'smith', 'band', 'ez', 'trap', 'landmine']);
 const sameEquipment = (a, b) => {

@@ -19,10 +19,9 @@ import {
 } from './fixtures.mjs';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { artifactsDir } from '../lib/test-server.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MEDIA_DIR = process.env.LATER_PLAN_MEDIA_DIR || '/cursor/stores/bc-5c6ccc36-c826-408e-9306-5c8e8d80a378/media/later-plan-six';
+const MEDIA_DIR = process.env.LATER_PLAN_MEDIA_DIR || artifactsDir('later-plan-six');
 
 const baseURL = process.env.VERIFY_BASE_URL || 'http://127.0.0.1:5199/workout-tracker-app/';
 
@@ -140,21 +139,25 @@ async function checkPlanNoTimer() {
   try {
     await waitForAppReady(page);
     const before = await sessionTimerSnapshot(page);
-    await page.evaluate(() => {
-      window.__wtTestHooks.loadDayIntoLogView('friday', { week: 2, skipDraft: true });
-    });
-    await page.waitForTimeout(800);
+    // Navigate via real Calendar week navigation UI (Week 1 -> Week 2 -> click Friday card).
+    await page.getByRole('heading', { name: 'Week 1' }).waitFor({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Next week' }).click();
+    await page.getByRole('heading', { name: 'Week 2' }).waitFor({ timeout: 8000 });
+    const fridayCard = page.getByRole('heading', { name: 'Friday' }).locator('xpath=../..');
+    const sawPlannedBadge = (await fridayCard.innerText()).includes('Planned');
+    await page.getByRole('heading', { name: 'Friday' }).click();
+    await page.getByText('Week 2 - Friday').waitFor({ timeout: 8000 });
     const after = await sessionTimerSnapshot(page);
     const planned = await page.evaluate(() => {
       const t = document.body.innerText;
-      return t.includes('Loaded your plan') || t.includes('planned-not-trained');
+      return t.includes('Loaded your plan') && t.includes('Save Plan');
     });
     const bad = timerStartedForKey(after, 'block1-week2-friday');
     record(
       '2-plan-day-no-timer',
-      planned && !bad,
-      'testhooks loadDayIntoLogView(friday, week 2) with blockMetadata plan week2-friday',
-      `plan banner/content=${planned}; timer block1-week2-friday running=${bad}; before=${JSON.stringify(before.react)}, after=${JSON.stringify(after.react)}`,
+      sawPlannedBadge && planned && !bad,
+      'Real Calendar navigation: Week 1 -> Next week -> Week 2 -> Friday card with saved plan',
+      `plannedBadge=${sawPlannedBadge}; planBannerAndBtn=${planned}; timer running=${bad}; before=${JSON.stringify(before.react)}, after=${JSON.stringify(after.react)}`,
     );
   } finally {
     await browser.close();

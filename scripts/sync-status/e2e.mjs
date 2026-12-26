@@ -6,10 +6,11 @@
 
 import { chromium } from 'playwright';
 import { mkdir } from 'fs/promises';
+import { artifactsDir } from '../lib/test-server.mjs';
 
 const baseURL = process.env.VERIFY_BASE_URL || 'http://127.0.0.1:5213/workout-tracker-app/';
 const USER_ID = '11111111-1111-4111-8111-111111111111';
-const shotDir = '/opt/cursor/artifacts';
+const shotDir = artifactsDir('sync-status');
 
 const PLAN = {
   savedAt: 1764000000000,
