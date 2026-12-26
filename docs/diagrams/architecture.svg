@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 640" width="1120" height="640" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Workout Tracker Architecture</title>
+  <desc id="arch-desc">Local-first React 19 single-page application with pure domain modules, localStorage persistence, optional Supabase cloud sync, and GitHub Pages deployment.</desc>
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="card-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#172033" />
+    </linearGradient>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34d399" />
+    </marker>
+    <marker id="arrow-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#38bdf8" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#fbbf24" />
+    </marker>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 22px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-size: 13px; font-weight: 400; fill: #94a3b8; }
+      .card-title { font-size: 14px; font-weight: 700; fill: #f1f5f9; }
+      .sub-title { font-size: 12.5px; font-weight: 600; fill: #e2e8f0; }
+      .sub-desc { font-size: 11px; font-weight: 400; fill: #94a3b8; }
+      .badge { font-size: 11px; font-weight: 600; }
+      .note { font-size: 11.5px; font-weight: 500; fill: #cbd5e1; }
+      .footer { font-size: 11.5px; font-weight: 400; fill: #94a3b8; }
+      .edge-label { font-size: 11px; font-weight: 600; fill: #94a3b8; }
+    </style>
+  </defs>
+
+  <!-- Explicit full background -->
+  <rect x="0" y="0" width="1120" height="640" rx="16" fill="url(#bg-grad)" />
+  <rect x="0.75" y="0.75" width="1118.5" height="638.5" rx="15.25" fill="none" stroke="#1e293b" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="40" y="46" class="sans title">Workout Tracker Architecture</text>
+  <text x="40" y="68" class="sans subtitle">Local-first React 19 SPA with timestamp-based clocks, optional Supabase sync, and GitHub Pages delivery</text>
+  <rect x="932" y="26" width="148" height="30" rx="15" fill="#064e3b" stroke="#10b981" stroke-width="1.2" />
+  <text x="1006" y="45" text-anchor="middle" class="sans badge" fill="#6ee7b7">GitHub Pages SPA</text>
+
+  <!-- ROW 1: Client UI -->
+  <rect x="40" y="96" width="320" height="252" rx="12" fill="url(#card-grad)" stroke="#334155" stroke-width="1.5" />
+  <rect x="40" y="96" width="320" height="5" rx="2.5" fill="#10b981" />
+  <text x="58" y="124" class="sans card-title">Client UI (React 19 + Tailwind 4)</text>
+
+  <rect x="56" y="138" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="70" y="156" class="sans sub-title" fill="#6ee7b7">Calendar View</text>
+  <text x="70" y="172" class="sans sub-desc">Next up slot, Planned tags, week navigation</text>
+
+  <rect x="56" y="188" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="70" y="206" class="sans sub-title" fill="#6ee7b7">Mobile Log View</text>
+  <text x="70" y="222" class="sans sub-desc">Accordion cards, set check, inline rest bar</text>
+
+  <rect x="56" y="238" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="70" y="256" class="sans sub-title" fill="#6ee7b7">Progress &amp; PRs</text>
+  <text x="70" y="272" class="sans sub-desc">Recharts e1RM/volume, TM cards, merge tool</text>
+
+  <rect x="56" y="288" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="70" y="306" class="sans sub-title" fill="#6ee7b7">Template &amp; Rollover</text>
+  <text x="70" y="322" class="sans sub-desc">Weekly waves, % of TM, cycle rollover modal</text>
+
+  <!-- ROW 1: Pure Domain Modules -->
+  <rect x="400" y="96" width="320" height="252" rx="12" fill="url(#card-grad)" stroke="#334155" stroke-width="1.5" />
+  <rect x="400" y="96" width="320" height="5" rx="2.5" fill="#8b5cf6" />
+  <text x="418" y="124" class="sans card-title">Pure Domain Modules (src/)</text>
+
+  <rect x="416" y="138" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="430" y="156" class="mono sub-title" fill="#c4b5fd">workoutPure.js</text>
+  <text x="430" y="172" class="sans sub-desc">e1RM, auto/manual TMs, lock-safe clock math</text>
+
+  <rect x="416" y="188" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="430" y="206" class="mono sub-title" fill="#c4b5fd">prefillWeek.js</text>
+  <text x="430" y="222" class="sans sub-desc">New-week set counts, reps, and %TM loads</text>
+
+  <rect x="416" y="238" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="430" y="256" class="mono sub-title" fill="#c4b5fd">backupImport.js</text>
+  <text x="430" y="272" class="sans sub-desc">v2.1 JSON validation + pre-import snapshot</text>
+
+  <rect x="416" y="288" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="430" y="306" class="mono sub-title" fill="#c4b5fd">syncStatus.js</text>
+  <text x="430" y="322" class="sans sub-desc">Guest, Synced, Pending, Error, Signed-out</text>
+
+  <!-- ROW 1: Local-First Storage -->
+  <rect x="760" y="96" width="320" height="252" rx="12" fill="url(#card-grad)" stroke="#334155" stroke-width="1.5" />
+  <rect x="760" y="96" width="320" height="5" rx="2.5" fill="#f59e0b" />
+  <text x="778" y="124" class="sans card-title">Local-First Storage (localStorage)</text>
+
+  <rect x="776" y="138" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="790" y="156" class="sans sub-title" fill="#fcd34d">Logs, Blocks, PRs, TMs</text>
+  <text x="790" y="172" class="sans sub-desc">Read-back verified before discarding drafts</text>
+
+  <rect x="776" y="188" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="790" y="206" class="sans sub-title" fill="#fcd34d">Cycle Metadata &amp; Plans</text>
+  <text x="790" y="222" class="sans sub-desc">blockMetadata plans, snapshots, current week</text>
+
+  <rect x="776" y="238" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="790" y="256" class="sans sub-title" fill="#fcd34d">Drafts &amp; Timestamp Clocks</text>
+  <text x="790" y="272" class="sans sub-desc">workout-drafts, rest-timer, session-timer</text>
+
+  <rect x="776" y="288" width="288" height="42" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="790" y="306" class="mono sub-title" fill="#fcd34d">cloud-sync-pending</text>
+  <text x="790" y="322" class="sans sub-desc">Prevents stale cloud row overwrite on reload</text>
+
+  <!-- Connectors Row 1 -->
+  <line x1="362" y1="222" x2="394" y2="222" stroke="#34d399" stroke-width="2" marker-start="url(#arrow-emerald)" marker-end="url(#arrow-emerald)" />
+  <line x1="722" y1="222" x2="754" y2="222" stroke="#fbbf24" stroke-width="2" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)" />
+
+  <!-- Connector Row 1 Storage -> Row 2 Cloud Sync -->
+  <path d="M 920 350 L 920 368 L 290 368 L 290 388" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-sky)" />
+  <rect x="462" y="357" width="246" height="20" rx="10" fill="#0f172a" stroke="#1e3a5f" stroke-width="1" />
+  <text x="585" y="371" text-anchor="middle" class="sans edge-label" fill="#7dd3fc">1s debounced upsert + offline pending guard</text>
+
+  <!-- ROW 2 Left: Optional Cloud Sync -->
+  <rect x="40" y="394" width="500" height="196" rx="12" fill="url(#card-grad)" stroke="#334155" stroke-width="1.5" />
+  <rect x="40" y="394" width="500" height="5" rx="2.5" fill="#0ea5e9" />
+  <text x="58" y="422" class="sans card-title">Optional Cloud Sync (Supabase)</text>
+  <text x="58" y="440" class="sans sub-desc">Fully optional: app runs 100% offline in Guest mode when Supabase env vars are unset</text>
+
+  <rect x="56" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="68" y="473" class="sans sub-title" fill="#7dd3fc">Email Auth</text>
+  <text x="68" y="490" class="sans sub-desc">Sign-in only on Pages</text>
+  <text x="68" y="505" class="sans sub-desc">Password reset flow</text>
+
+  <rect x="217" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="229" y="473" class="mono sub-title" fill="#7dd3fc">user_data</text>
+  <text x="229" y="490" class="sans sub-desc">1 JSONB row per user</text>
+  <text x="229" y="505" class="sans sub-desc">Visibility flush on hide</text>
+
+  <rect x="378" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="390" y="473" class="sans sub-title" fill="#7dd3fc">Postgres RLS</text>
+  <text x="390" y="490" class="mono sub-desc">auth.uid() = id</text>
+  <text x="390" y="505" class="sans sub-desc">Anon verify:rls check</text>
+
+  <rect x="56" y="528" width="468" height="46" rx="8" fill="#0c1929" stroke="#1e3a5f" stroke-width="1" />
+  <text x="70" y="547" class="sans note">Reconnect retry loop uploads Pending saves automatically once online.</text>
+  <text x="70" y="564" class="sans sub-desc">Logout retries (5s cap) and prompts before clearing unsynced local data.</text>
+
+  <!-- ROW 2 Right: CI & GitHub Pages Delivery -->
+  <rect x="580" y="394" width="500" height="196" rx="12" fill="url(#card-grad)" stroke="#334155" stroke-width="1.5" />
+  <rect x="580" y="394" width="500" height="5" rx="2.5" fill="#10b981" />
+  <text x="598" y="422" class="sans card-title">Verification &amp; GitHub Pages Delivery</text>
+  <text x="598" y="440" class="sans sub-desc">Automated PR checks on pull requests; static bundle deployed on push to main</text>
+
+  <rect x="596" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="608" y="473" class="sans sub-title" fill="#6ee7b7">Pure Checks (CI)</text>
+  <text x="608" y="490" class="mono sub-desc">npm run check:pure</text>
+  <text x="608" y="505" class="sans sub-desc">6 pure test suites</text>
+
+  <rect x="757" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="769" y="473" class="sans sub-title" fill="#6ee7b7">Playwright E2E</text>
+  <text x="769" y="490" class="sans sub-desc">Real calendar clicks</text>
+  <text x="769" y="505" class="sans sub-desc">Lock &amp; reload clocks</text>
+
+  <rect x="918" y="454" width="146" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1" />
+  <text x="930" y="473" class="sans sub-title" fill="#6ee7b7">GitHub Pages</text>
+  <text x="930" y="490" class="sans sub-desc">Vite 8 Rolldown build</text>
+  <text x="930" y="505" class="sans sub-desc">Split vendor chunks</text>
+
+  <rect x="596" y="528" width="468" height="46" rx="8" fill="#0b221a" stroke="#14532d" stroke-width="1" />
+  <text x="610" y="547" class="mono note" fill="#6ee7b7">https://cojomo58.github.io/workout-tracker-app/</text>
+  <text x="610" y="564" class="sans sub-desc">Static bundle served from dist/ via GitHub Actions Pages workflow.</text>
+
+  <!-- Footer -->
+  <text x="40" y="618" class="sans footer">Phone-first design: no screen wake locks; session and rest clocks compute elapsed time from persisted wall-clock timestamps.</text>
+</svg>

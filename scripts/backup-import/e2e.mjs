@@ -7,10 +7,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { chromium } from 'playwright';
+import { artifactsDir } from '../lib/test-server.mjs';
 import { canon, legacyBackup, planKeys, realisticBackup, storageFor } from './fixture.mjs';
 
 const baseURL = process.env.VERIFY_BASE_URL || 'http://127.0.0.1:5219/workout-tracker-app/';
-const artifacts = '/opt/cursor/artifacts';
+const artifacts = artifactsDir('backup-import');
 
 function writeJson(name, value) {
   const file = path.join(os.tmpdir(), name);

@@ -9,7 +9,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "verify:later-plan-six": "node scripts/later-plan-six/run.mjs",
+    "verify:three-fixes": "node scripts/three-fixes/run.mjs",
     "verify:week-prefill": "node scripts/week-prefill/run.mjs",
+    "verify:performed-sets": "node scripts/performed-sets/run.mjs",
     "verify:backup-import": "node scripts/backup-import/run.mjs",
     "verify:auth-form": "node scripts/auth-form/run.mjs",
     "verify:rls": "node scripts/verify-rls.mjs",
@@ -19,7 +21,9 @@
     "check:three-fixes:e2e": "node scripts/three-fixes/e2e.mjs",
     "check:week-prefill": "node scripts/week-prefill/pure-checks.mjs",
     "check:performed-sets": "node scripts/performed-sets/pure-checks.mjs",
-    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets"
+    "check:backup-import": "node scripts/backup-import/pure-checks.mjs",
+    "check:sync-status": "node scripts/sync-status/pure-checks.mjs",
+    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets && npm run check:backup-import && npm run check:sync-status"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",

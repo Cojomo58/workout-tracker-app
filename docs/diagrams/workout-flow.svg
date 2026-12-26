@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 568" width="1120" height="568" role="img" aria-labelledby="flow-title flow-desc">
+  <title id="flow-title">Workout Logging and Planning Flow</title>
+  <desc id="flow-desc">Separate flows for training a live workout versus planning a future day, with timestamp-based session clocks that stay accurate across phone locks and page reloads.</desc>
+  <defs>
+    <linearGradient id="bg-flow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="card-flow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#172033" />
+    </linearGradient>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34d399" />
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#c084fc" />
+    </marker>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .title { font-size: 22px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-size: 13px; font-weight: 400; fill: #94a3b8; }
+      .lane-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; }
+      .step-title { font-size: 13.5px; font-weight: 700; fill: #f1f5f9; }
+      .step-body { font-size: 11.5px; font-weight: 400; fill: #cbd5e1; }
+      .step-muted { font-size: 11px; font-weight: 400; fill: #94a3b8; }
+      .pill-text { font-size: 10.5px; font-weight: 600; }
+      .banner-text { font-size: 12px; font-weight: 500; fill: #e2e8f0; }
+    </style>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1120" height="568" rx="16" fill="url(#bg-flow)" />
+  <rect x="0.75" y="0.75" width="1118.5" height="566.5" rx="15.25" fill="none" stroke="#1e293b" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="40" y="46" class="sans title">Workout Logging &amp; Planning Flow</text>
+  <text x="40" y="68" class="sans subtitle">Training today vs. planning ahead: separate save paths, lock-safe wall-clock timers, and verified storage</text>
+
+  <!-- Lane 1 Container: Training Mode -->
+  <rect x="276" y="92" width="804" height="192" rx="12" fill="#071a15" stroke="#065f46" stroke-width="1.2" />
+  <text x="294" y="114" class="sans lane-label" fill="#34d399">TRAINING MODE (CURRENT / PAST DAY OR CHECKED SET)</text>
+
+  <!-- Lane 2 Container: Planning Mode -->
+  <rect x="276" y="302" width="804" height="186" rx="12" fill="#170f28" stroke="#5b21b6" stroke-width="1.2" />
+  <text x="294" y="324" class="sans lane-label" fill="#c084fc">PLANNING MODE (FUTURE DAY, NO COMPLETED SETS)</text>
+
+  <!-- Stage 1: Calendar Landing (left spanning vertically centered) -->
+  <rect x="40" y="172" width="196" height="238" rx="12" fill="url(#card-flow)" stroke="#334155" stroke-width="1.5" />
+  <rect x="40" y="172" width="196" height="5" rx="2.5" fill="#10b981" />
+  <text x="56" y="202" class="sans step-title">1. Calendar Landing</text>
+  <text x="56" y="226" class="sans step-body">Opens on Next up week</text>
+  <rect x="56" y="240" width="76" height="22" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="1" />
+  <text x="94" y="255" text-anchor="middle" class="sans pill-text" fill="#6ee7b7">Next up</text>
+  <rect x="140" y="240" width="76" height="22" rx="6" fill="#3b0764" stroke="#a855f7" stroke-width="1" />
+  <text x="178" y="255" text-anchor="middle" class="sans pill-text" fill="#d8b4fe">Planned</text>
+  <text x="56" y="286" class="sans step-muted">Tap Next up or saved day</text>
+  <text x="56" y="303" class="sans step-muted">for Training Mode.</text>
+  <text x="56" y="330" class="sans step-muted">Use Next week chevron +</text>
+  <text x="56" y="347" class="sans step-muted">future card for Planning.</text>
+  <text x="56" y="374" class="sans step-muted">Reload mid-workout auto-</text>
+  <text x="56" y="391" class="sans step-muted">resumes active draft.</text>
+
+  <!-- Split connectors from Stage 1 -->
+  <path d="M 236 250 L 258 250 L 258 196 L 288 196" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)" />
+  <path d="M 236 330 L 258 330 L 258 402 L 288 402" fill="none" stroke="#c084fc" stroke-width="2" marker-end="url(#arr-purple)" />
+
+  <!-- Upper Lane Step 2A -->
+  <rect x="294" y="126" width="234" height="142" rx="10" fill="url(#card-flow)" stroke="#334155" stroke-width="1.2" />
+  <text x="310" y="150" class="sans step-title">2A. Open Training Day</text>
+  <text x="310" y="172" class="sans step-body">Load order: draft, saved log,</text>
+  <text x="310" y="189" class="sans step-body">plan, last-week prefill, template.</text>
+  <text x="310" y="213" class="sans step-muted">New session: starts running clock.</text>
+  <text x="310" y="230" class="sans step-muted">Saved log: seeds Paused clock</text>
+  <text x="310" y="247" class="sans step-muted">from recorded durationSeconds.</text>
+
+  <!-- Upper Lane Step 3A -->
+  <rect x="562" y="126" width="234" height="142" rx="10" fill="url(#card-flow)" stroke="#334155" stroke-width="1.2" />
+  <text x="578" y="150" class="sans step-title">3A. Log Sets (Lock-Safe)</text>
+  <text x="578" y="172" class="sans step-body">Tap set chip: prefills empty fields</text>
+  <text x="578" y="189" class="sans step-body">and starts inline rest timer.</text>
+  <text x="578" y="213" class="sans step-muted">500ms draft autosave + pagehide.</text>
+  <text x="578" y="230" class="sans step-muted">Pause/Resume stores timestamps;</text>
+  <text x="578" y="247" class="sans step-muted">phone lock/reload stays exact.</text>
+
+  <!-- Upper Lane Step 4A -->
+  <rect x="830" y="126" width="234" height="142" rx="10" fill="url(#card-flow)" stroke="#10b981" stroke-width="1.4" />
+  <text x="846" y="150" class="sans step-title" fill="#6ee7b7">4A. Save Workout</text>
+  <text x="846" y="172" class="sans step-body">Verifies localStorage read-back</text>
+  <text x="846" y="189" class="sans step-body">before deleting draft or plan.</text>
+  <text x="846" y="213" class="sans step-muted">Writes durationSeconds and PRs.</text>
+  <text x="846" y="230" class="sans step-muted">Auto-raises auto TMs; prompts for</text>
+  <text x="846" y="247" class="sans step-muted">manual TMs. Advances Next up.</text>
+
+  <!-- Upper Lane Arrows -->
+  <line x1="528" y1="197" x2="556" y2="197" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)" />
+  <line x1="796" y1="197" x2="824" y2="197" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)" />
+
+  <!-- Lower Lane Step 2B -->
+  <rect x="294" y="336" width="234" height="136" rx="10" fill="url(#card-flow)" stroke="#334155" stroke-width="1.2" />
+  <text x="310" y="360" class="sans step-title">2B. Open Future Day</text>
+  <text x="310" y="382" class="sans step-body">Navigate forward in Calendar</text>
+  <text x="310" y="399" class="sans step-body">and tap any unlogged future card.</text>
+  <text x="310" y="423" class="sans step-muted">Session clock is skipped; active</text>
+  <text x="310" y="440" class="sans step-muted">clock on another day stays isolated.</text>
+
+  <!-- Lower Lane Step 3B -->
+  <rect x="562" y="336" width="234" height="136" rx="10" fill="url(#card-flow)" stroke="#334155" stroke-width="1.2" />
+  <text x="578" y="360" class="sans step-title">3B. Plan Weights &amp; Notes</text>
+  <text x="578" y="382" class="sans step-body">Adjust exercises, target loads,</text>
+  <text x="578" y="399" class="sans step-body">and notes without logging sets.</text>
+  <text x="578" y="423" class="sans step-muted">Checking any set complete flips</text>
+  <text x="578" y="440" class="sans step-muted">directly into live Training Mode.</text>
+
+  <!-- Lower Lane Step 4B -->
+  <rect x="830" y="336" width="234" height="136" rx="10" fill="url(#card-flow)" stroke="#8b5cf6" stroke-width="1.4" />
+  <text x="846" y="360" class="sans step-title" fill="#d8b4fe">4B. Save Plan</text>
+  <text x="846" y="382" class="sans step-body">Saves to blockMetadata.plans</text>
+  <text x="846" y="399" class="sans step-body">only (strips completed flags).</text>
+  <text x="846" y="423" class="sans step-muted">Never writes a workout log, PR,</text>
+  <text x="846" y="440" class="sans step-muted">or duration. Shows Planned tag.</text>
+
+  <!-- Lower Lane Arrows -->
+  <line x1="528" y1="404" x2="556" y2="404" stroke="#c084fc" stroke-width="2" marker-end="url(#arr-purple)" />
+  <line x1="796" y1="404" x2="824" y2="404" stroke="#c084fc" stroke-width="2" marker-end="url(#arr-purple)" />
+
+  <!-- Bottom Cycle Rollover Banner -->
+  <rect x="40" y="508" width="1040" height="40" rx="10" fill="#1e1b4b" stroke="#6d28d9" stroke-width="1.2" />
+  <text x="560" y="532" text-anchor="middle" class="sans banner-text">End of Cycle: New Cycle opens Roll Training Maxes Forward (+10 lb lower / +5 lb upper or new PR) and snapshots both cycles.</text>
+</svg>

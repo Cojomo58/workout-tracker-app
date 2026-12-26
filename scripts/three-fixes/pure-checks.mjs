@@ -4,7 +4,17 @@ import {
   exercisesForDayCard,
   durationSecondsForLog,
   elapsedSessionMs,
+  createSessionTimer,
+  pauseSessionTimer,
+  resumeSessionTimer,
+  toggleSessionTimer,
+  resetSessionTimer,
+  restoreSessionTimer,
+  MAX_RUNNING_SESSION_MS,
   sessionClockAction,
+  parseRestSeconds,
+  parseLocalDate,
+  highestBlockNumber,
 } from '../../src/workoutPure.js';
 
 function assert(cond, msg) {
@@ -154,6 +164,72 @@ run('cycle rollover still skips the dated history', () => {
   assert(map.Bench.history.length === 1, `history length ${map.Bench.history.length}`);
   assert(map.Bench.trainingMax === deriveTrainingMax(367, 90), 'TM updated');
   return 'history length 1';
+});
+
+run('session clock pause, resume, lock-screen reload, and reset are timestamp-based', () => {
+  const t0 = 1_700_000_000_000;
+  const seeded = createSessionTimer('block1-week1-monday', { savedDurationSeconds: 600, now: t0 });
+  assert(seeded.running === false && seeded.seeded === true && seeded.accumulatedMs === 600_000, JSON.stringify(seeded));
+
+  const resumed = resumeSessionTimer(seeded, t0);
+  assert(resumed.running === true && resumed.seeded === false && resumed.startedAt === t0, JSON.stringify(resumed));
+
+  // Phone locks for 90s and reloads: rehydrating keeps wall-clock accuracy.
+  const restoredRunning = restoreSessionTimer(resumed, t0 + 90_000);
+  assert(restoredRunning.running === true && elapsedSessionMs(restoredRunning, t0 + 90_000) === 690_000, JSON.stringify(restoredRunning));
+
+  const paused = pauseSessionTimer(restoredRunning, t0 + 90_000);
+  assert(paused.running === false && paused.startedAt === null && paused.accumulatedMs === 690_000, JSON.stringify(paused));
+
+  // Phone locks for another 5 minutes while paused: time must stay frozen.
+  const restoredPaused = restoreSessionTimer(paused, t0 + 390_000);
+  assert(restoredPaused.running === false && elapsedSessionMs(restoredPaused, t0 + 390_000) === 690_000, JSON.stringify(restoredPaused));
+
+  // Toggle resumes cleanly from paused, and reset restarts at 0 running.
+  const toggled = toggleSessionTimer(restoredPaused, t0 + 400_000);
+  assert(toggled.running === true && toggled.startedAt === t0 + 400_000 && toggled.accumulatedMs === 690_000, JSON.stringify(toggled));
+  const reset = resetSessionTimer(toggled, t0 + 410_000);
+  assert(reset.running === true && reset.accumulatedMs === 0 && reset.startedAt === t0 + 410_000, JSON.stringify(reset));
+  return '600s -> +90s lock -> 690s paused across reload -> reset 0';
+});
+
+run('restoreSessionTimer auto-pauses clocks over 6 hours and rejects corrupt storage', () => {
+  const t0 = 1_700_000_000_000;
+  const stale = restoreSessionTimer(
+    { logKey: 'block1-week1-monday', startedAt: t0, accumulatedMs: 10_000, running: true, seeded: false },
+    t0 + MAX_RUNNING_SESSION_MS + 5_000,
+  );
+  assert(stale && stale.running === false && stale.startedAt === null, JSON.stringify(stale));
+  assert(stale.accumulatedMs === MAX_RUNNING_SESSION_MS + 15_000, `got ${stale.accumulatedMs}`);
+
+  // Clock skew (now < startedAt) clamps delta to 0 rather than going negative.
+  const skewed = elapsedSessionMs({ startedAt: t0 + 50_000, accumulatedMs: 30_000, running: true }, t0);
+  assert(skewed === 30_000, `expected 30000, got ${skewed}`);
+
+  assert(restoreSessionTimer(null, t0) === null, 'null rejected');
+  assert(restoreSessionTimer({ logKey: '', running: true }, t0) === null, 'empty logKey rejected');
+  return 'auto-paused >6h, skew clamped, corrupt rejected';
+});
+
+run('parseRestSeconds handles min, sec, and short s suffix', () => {
+  assert(parseRestSeconds('2-3 min') === 120, '2-3 min');
+  assert(parseRestSeconds('1.5 min') === 90, '1.5 min');
+  assert(parseRestSeconds('90 sec') === 90, '90 sec');
+  assert(parseRestSeconds('45s') === 45, '45s');
+  assert(parseRestSeconds('60 s') === 60, '60 s');
+  assert(parseRestSeconds('N/A') === null, 'N/A');
+  assert(parseRestSeconds('') === null, 'empty');
+  return 'min/sec/s parsed accurately';
+});
+
+run('parseLocalDate and highestBlockNumber handle edge cases', () => {
+  const d = parseLocalDate('2026-12-25');
+  assert(d && d.getFullYear() === 2026 && d.getMonth() === 11 && d.getDate() === 25, String(d));
+  assert(parseLocalDate('not-a-date') === null, 'invalid date');
+  assert(highestBlockNumber({}, {}) === 1, 'empty defaults to 1');
+  assert(highestBlockNumber({ 'block4-week1-monday': {} }, { 2: {} }) === 4, 'logs win');
+  assert(highestBlockNumber({ 'block2-week1-monday': {} }, { 5: {} }) === 5, 'meta wins');
+  return 'local date + block max ok';
 });
 
 const failed = results.filter(r => !r.pass);

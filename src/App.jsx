@@ -10,8 +10,16 @@ import {
   deriveTrainingMax,
   foldTrainingMax,
   exercisesForDayCard,
+  elapsedSessionMs,
+  createSessionTimer,
+  toggleSessionTimer,
+  resetSessionTimer,
+  restoreSessionTimer,
   durationSecondsForLog,
   sessionClockAction,
+  parseRestSeconds,
+  parseLocalDate,
+  highestBlockNumber,
   DEFAULT_TM_PERCENT,
   performedSets,
   prescriptionForWeek,
@@ -49,7 +57,7 @@ const getNextUpSlot = (blockNum, logs, template = {}) => {
     })
     .filter(Boolean);
 
-  // Nothing logged in this cycle yet — start at the top.
+  // Nothing logged in this cycle yet: start at the top.
   if (logged.length === 0) return { week: 1, day: search[0] };
 
   const lastWeek = Math.max(...logged.map(e => e.week));
@@ -98,7 +106,7 @@ const readWeekMirror = (blockNum) => {
 
 // Marker for "this device committed something the cloud hasn't confirmed yet". Set when a
 // logged-in user saves a workout or plan, cleared only after a successful upsert. While it is
-// set, the load path prefers localStorage over the cloud row — otherwise a save whose upload
+// set, the load path prefers localStorage over the cloud row: otherwise a save whose upload
 // failed (no signal at the gym) is overwritten by the stale cloud copy on the next launch.
 // Value is `${userId}|${timestamp}` so one account's marker never applies to another.
 const SYNC_PENDING_KEY = 'cloud-sync-pending';
@@ -108,7 +116,7 @@ const readSyncPending = () => {
 const markSyncPending = (userId) => {
   try { localStorage.setItem(SYNC_PENDING_KEY, `${userId}|${Date.now()}`); } catch { /* ignore */ }
 };
-// Clear only if the marker is still the one that was current when the upload started — a save
+// Clear only if the marker is still the one that was current when the upload started: a save
 // made while that request was in flight must keep its own marker.
 const clearSyncPending = (token) => {
   try {
@@ -180,7 +188,7 @@ function SyncStatusChip({ status, detail, onRetry }) {
 }
 
 // Which week to open on. getNextUpSlot alone returns week 1 for any block with no logs yet,
-// which is how a cycle that hadn't been saved to in a while kept reopening on Week 1 — so with
+// which is how a cycle that hadn't been saved to in a while kept reopening on Week 1: so with
 // no logs, the stored week wins whenever it's ahead of what the logs imply. But once the block
 // HAS logs, a stored week ahead of them no longer wins: that's just someone peeking/planning a
 // future week without training it yet, and letting it stick is what stranded the app on that
@@ -217,7 +225,8 @@ const readFormField = (form, name, fallback = '') => {
 if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
   window.__wtPure = {
     foldTrainingMax, prescriptionForWeek, roundToNearest2_5, deriveTrainingMax, setsForNewWeek, findTemplateExercise,
-    exercisesForDayCard, durationSecondsForLog, sessionClockAction, isSignupAllowed,
+    exercisesForDayCard, elapsedSessionMs, createSessionTimer, restoreSessionTimer, durationSecondsForLog,
+    sessionClockAction, parseRestSeconds, parseLocalDate, highestBlockNumber, isSignupAllowed,
     validateBackup, buildExportPayload, currentWeekFromBackup,
   };
 }
@@ -247,7 +256,7 @@ function ModalHeader({ title, onClose }) {
   return (
     <div className="flex justify-between items-center mb-4">
       <h2 className="text-lg font-bold text-gray-100">{title}</h2>
-      <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-200">
+      <button type="button" onClick={onClose} aria-label="Close" className="text-gray-400 hover:text-gray-200">
         <X className="w-5 h-5" />
       </button>
     </div>
@@ -266,7 +275,7 @@ function AuthFeedback({ error, notice }) {
 const AUTH_INPUT_CLASS = 'w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:border-blue-500';
 const AUTH_SUBMIT_CLASS = 'w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors';
 
-// A blank starting block — every new install (and every reset) begins here, not with any
+// A blank starting block: every new install (and every reset) begins here, not with any
 // specific person's programming. `template` keys must stay a subset of `ALL_DAYS` above.
 const createEmptyBlock = () => ({
   id: 1,
@@ -281,13 +290,13 @@ const createEmptyBlock = () => ({
   },
 });
 
-// Generic starter programs offered during first-run onboarding — deliberately not any
+// Generic starter programs offered during first-run onboarding: deliberately not any
 // individual's actual training block, just common, well-known splits.
 const STARTER_TEMPLATES = [
   {
     key: 'upper-lower',
     label: 'Upper / Lower',
-    description: '4 days — upper and lower body alternating',
+    description: '4 days: upper and lower body alternating',
     build: () => ({
       monday: { name: 'Upper Body', exercises: [
         { name: 'Bench Press', sets: 4, reps: '6-8', technique: '', rest: '2-3 min' },
@@ -318,7 +327,7 @@ const STARTER_TEMPLATES = [
   {
     key: 'push-pull-legs',
     label: 'Push / Pull / Legs',
-    description: '5 days — push, pull, and legs across the week',
+    description: '5 days: push, pull, and legs across the week',
     build: () => ({
       monday: { name: 'Push', exercises: [
         { name: 'Bench Press', sets: 4, reps: '6-8', technique: '', rest: '2-3 min' },
@@ -355,7 +364,7 @@ const STARTER_TEMPLATES = [
   {
     key: 'full-body',
     label: 'Full Body',
-    description: '3 days — whole body each session, one rest day between',
+    description: '3 days: whole body each session, one rest day between',
     build: () => ({
       monday: { name: 'Full Body A', exercises: [
         { name: 'Squat', sets: 3, reps: '6-8', technique: '', rest: '2-3 min' },
@@ -378,7 +387,7 @@ const STARTER_TEMPLATES = [
   },
 ];
 
-// Compact numeric input with +/- steppers — used for every set field on the logging screen so
+// Compact numeric input with +/- steppers: used for every set field on the logging screen so
 // mobile users get large tap targets instead of a bare text box.
 function NumberField({ value, onChange, step = 1, placeholder = '', ariaLabel, min = 0 }) {
   const val = value === undefined || value === null ? '' : value;
@@ -423,7 +432,7 @@ function NumberField({ value, onChange, step = 1, placeholder = '', ariaLabel, m
   );
 }
 
-// Pure formatter (hoisted to module scope so RestTimerBar below can use it too — previously a
+// Pure formatter (hoisted to module scope so RestTimerBar below can use it too: previously a
 // local const inside WorkoutTracker).
 const formatSecondsToTime = (seconds) => {
   if (!seconds || seconds <= 0) return '0:00';
@@ -438,7 +447,7 @@ const formatSecondsToTime = (seconds) => {
 
 // Compact rest-timer countdown, rendered either inline under the set row that started it or as a
 // fallback chip in the sticky action bar (see restTimer state/effects in WorkoutTracker). Always
-// renders the tight one-line variant — there is no non-compact caller after the inline-timer
+// renders the tight one-line variant: there is no non-compact caller after the inline-timer
 // change, since the old full-width global bar was removed. `label` is optional: pass the exercise
 // name only where the surrounding UI doesn't already make it obvious (the sticky-bar chip);
 // omit it inline, where the owning set row/card already says which exercise it belongs to.
@@ -557,7 +566,7 @@ const WorkoutTracker = () => {
   // Accordion: which exercise card is open on the mobile-first logging screen (null = all collapsed)
   const [expandedExIdx, setExpandedExIdx] = useState(0);
 
-  // Draft autosave (workout-drafts) — tracks unsaved edits to the log currently open
+  // Draft autosave (workout-drafts): tracks unsaved edits to the log currently open
   const [draftSavedAt, setDraftSavedAt] = useState(null);
   const [draftSaving, setDraftSaving] = useState(false);
   const [draftBanner, setDraftBanner] = useState(null); // { savedAt } when a restored draft is showing
@@ -569,7 +578,7 @@ const WorkoutTracker = () => {
   const [draftsVersion, setDraftsVersion] = useState(0); // bumped on every draft write so the calendar banner can react
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [footerTick, setFooterTick] = useState(0); // forces the "N min ago" footer text to refresh
-  const openedSnapshotRef = useRef(null); // JSON snapshot of exercises/logDate when the day was opened — dirty-checked against
+  const openedSnapshotRef = useRef(null); // JSON snapshot of exercises/logDate when the day was opened: dirty-checked against
   const draftDebounceRef = useRef(null);
   const autoResumeTriedRef = useRef(false); // the resume-after-reload check runs once per page load
   const [draggedExIdx, setDraggedExIdx] = useState(null);
@@ -648,7 +657,7 @@ const WorkoutTracker = () => {
   const [exFilter, setExFilter] = useState('');
   const saveTimeoutRef = useRef(null);
 
-  // Rest Timer — global, timestamp-based (not tick-decremented) so it survives backgrounding
+  // Rest Timer: global, timestamp-based (not tick-decremented) so it survives backgrounding
   // without drifting, and persisted to localStorage so it survives a refresh.
   const [restDuration, setRestDuration] = useState(90);
   const [restTimer, setRestTimer] = useState(null); // { exIdx, setIdx, exName, endsAt, running, remainingMs }
@@ -667,7 +676,7 @@ const WorkoutTracker = () => {
       if (restAudioCtxRef.current && restAudioCtxRef.current.state === 'suspended') {
         restAudioCtxRef.current.resume();
       }
-    } catch { /* no audio support — vibrate-only fallback below */ }
+    } catch { /* no audio support: vibrate-only fallback below */ }
   };
 
   const playRestBeep = () => {
@@ -725,67 +734,32 @@ const WorkoutTracker = () => {
     setRestDuration(prev => Math.max(15, prev + deltaSeconds));
   };
 
-  // Parse a template rest string like "2-3 min" or "90 sec" into seconds; null if unparseable ("N/A", empty).
-  const parseRestSeconds = (restStr) => {
-    if (!restStr) return null;
-    const s = String(restStr).toLowerCase();
-    const match = s.match(/(\d+(\.\d+)?)/);
-    if (!match) return null;
-    const num = parseFloat(match[1]);
-    if (s.includes('sec')) return Math.round(num);
-    return Math.round(num * 60); // "min", or no unit — assume minutes
-  };
-
   const restRemainingMs = restTimer
     ? (restTimer.running ? Math.max(0, restTimer.endsAt - Date.now()) : Math.max(0, restTimer.remainingMs ?? 0))
     : 0;
   const restRemainingSeconds = Math.ceil(restRemainingMs / 1000);
 
-  // Session clock — wall-clock anchored like the rest timer above, so backgrounding a tab or
-  // refreshing the page doesn't lose or drift the elapsed time. Auto-starts when a workout day is
-  // opened and stops on Save; `logKey` ties a persisted timer to the day it belongs to so
-  // navigating between days (or away and back) doesn't restart or double-count. `seeded` marks a
-  // timer that was created paused, showing an already-saved log's recorded duration rather than a
-  // live session — it's cleared the moment the user actually interacts (pause/resume/reset).
+  // Session clock: wall-clock anchored like the rest timer above, so locking the phone or
+  // reloading the page never drifts elapsed time. `logKey` ties a persisted timer to the day it
+  // belongs to, and `seeded` marks a paused clock loaded from a saved log's recorded duration.
   const [sessionTimer, setSessionTimer] = useState(null); // { logKey, startedAt, accumulatedMs, running, seeded }
   const [sessionTick, setSessionTick] = useState(0);
 
-  const sessionElapsedMs = sessionTimer
-    ? sessionTimer.accumulatedMs + (sessionTimer.running && sessionTimer.startedAt ? Date.now() - sessionTimer.startedAt : 0)
-    : 0;
+  const sessionElapsedMs = elapsedSessionMs(sessionTimer, Date.now());
 
-  // Called from loadDayIntoLogView. Restores an in-progress timer for the same day untouched
-  // (opening the same day again — e.g. after checking Progress mid-workout — must not restart or
-  // reset it), seeds a paused clock showing the recorded duration when the day already has a saved
-  // log, or starts a fresh running clock for a brand-new session.
   const startSessionFor = (logKey, savedDurationSeconds) => {
     setSessionTimer(prev => {
       if (prev && prev.logKey === logKey) return prev;
-      if (savedDurationSeconds != null) {
-        return { logKey, startedAt: null, accumulatedMs: savedDurationSeconds * 1000, running: false, seeded: true };
-      }
-      return { logKey, startedAt: Date.now(), accumulatedMs: 0, running: true, seeded: false };
+      return createSessionTimer(logKey, { savedDurationSeconds });
     });
   };
 
   const pauseResumeSession = () => {
-    setSessionTimer(prev => {
-      if (!prev) return prev;
-      if (prev.running) {
-        return {
-          ...prev,
-          running: false,
-          seeded: false,
-          accumulatedMs: prev.accumulatedMs + (prev.startedAt ? Date.now() - prev.startedAt : 0),
-          startedAt: null
-        };
-      }
-      return { ...prev, running: true, seeded: false, startedAt: Date.now() };
-    });
+    setSessionTimer(prev => toggleSessionTimer(prev, Date.now()));
   };
 
   const resetSession = () => {
-    setSessionTimer(prev => prev ? { ...prev, startedAt: Date.now(), accumulatedMs: 0, running: true, seeded: false } : prev);
+    setSessionTimer(prev => resetSessionTimer(prev, Date.now()));
   };
 
   // Migrate PRs from historical workout data
@@ -902,7 +876,7 @@ const WorkoutTracker = () => {
             if (!weight || !reps) return;
 
             const volume = weight * reps;
-            // Use the shared helper so the E1RM_MAX_REPS cap applies here too — a rebuild must
+            // Use the shared helper so the E1RM_MAX_REPS cap applies here too: a rebuild must
             // not resurrect the inflated estimates that live logging now refuses to record.
             const estimated1RM = calculateEstimated1RM(weight, reps);
 
@@ -922,7 +896,7 @@ const WorkoutTracker = () => {
               migratedPRs[exerciseName][maxRepsKey] = { reps, weight, date: log.date, logKey };
             }
 
-            // Update estimated 1RM (0 means no usable estimate — see checkForPRs)
+            // Update estimated 1RM (0 means no usable estimate: see checkForPRs)
             if (estimated1RM > 0 && (!migratedPRs[exerciseName].estimated1RM || estimated1RM > migratedPRs[exerciseName].estimated1RM.value)) {
               migratedPRs[exerciseName].estimated1RM = { value: estimated1RM, date: log.date, logKey, weight, reps };
             }
@@ -980,6 +954,14 @@ const WorkoutTracker = () => {
     return () => subscription.unsubscribe();
   }, []);
 
+  const seedBlockMetadata = (rawMeta, logs, activeBlock) => {
+    const merged = { ...(rawMeta && typeof rawMeta === 'object' ? rawMeta : {}) };
+    [1, activeBlock].forEach(b => {
+      if (!merged[b]) merged[b] = { name: `Block ${b}`, startDate: earliestDateForBlock(logs, b) || todayLocalISO() };
+    });
+    return merged;
+  };
+
   // Load from localStorage helper
   const loadFromLocalStorage = () => {
     try {
@@ -997,28 +979,16 @@ const WorkoutTracker = () => {
 
       const parsedBlockMetadata = savedBlockMetadata ? JSON.parse(savedBlockMetadata) : null;
 
-      // Clamp the restored block forward to the highest block with any data — if the user was
-      // browsing history when they closed the app, don't reopen there, reopen on the live cycle.
-      const fromLogs = Object.keys(parsedLogs)
-        .map(k => parseInt(k.match(/^block(\d+)-/)?.[1])).filter(Boolean);
-      const fromMeta = parsedBlockMetadata ? Object.keys(parsedBlockMetadata).map(Number).filter(Boolean) : [];
-      const highestBlock = Math.max(1, ...fromLogs, ...fromMeta);
-
-      const storedBlock = savedCurrentBlock ? parseInt(savedCurrentBlock) || 1 : 1;
+      // Clamp the restored block forward to the highest block with any data.
+      const highestBlock = highestBlockNumber(parsedLogs, parsedBlockMetadata);
+      const storedBlock = savedCurrentBlock ? parseInt(savedCurrentBlock, 10) || 1 : 1;
       const parsedBlock = Math.max(storedBlock, highestBlock);
       setCurrentBlock(parsedBlock);
 
-      // Seed missing entries rather than replacing the map: a cycle with no metadata entry
-      // drops out of highestBlockWithData, which is what used to strand it as "history".
-      const merged = { ...(parsedBlockMetadata || {}) };
-      [1, parsedBlock].forEach(b => {
-        if (!merged[b]) merged[b] = { name: `Block ${b}`, startDate: earliestDateForBlock(parsedLogs, b) || todayLocalISO() };
-      });
+      const merged = seedBlockMetadata(parsedBlockMetadata, parsedLogs, parsedBlock);
       setBlockMetadata(merged);
       localStorage.setItem('block-metadata', JSON.stringify(merged));
 
-      // Land on the week we're actually due to train — the stored week wins over a bare
-      // getNextUpSlot when the cycle has no logs yet, which is what reset people to Week 1.
       setCurrentWeek(resolveStartWeek(
         parsedBlock, parsedLogs, parsedBlocks?.[0]?.template,
         merged[parsedBlock]?.currentWeek ?? readWeekMirror(parsedBlock),
@@ -1044,23 +1014,12 @@ const WorkoutTracker = () => {
     setWorkoutLogs(parsedLogs);
     if (data.blocks && Array.isArray(data.blocks)) setBlocks(data.blocks);
 
-    // Clamp forward exactly like the local path. Without this a cloud `current_block` could sit
-    // ahead of every block that has data, which used to hide the Save button outright.
     const cloudMeta = (data.block_metadata && typeof data.block_metadata === 'object') ? data.block_metadata : {};
-    const fromLogs = Object.keys(parsedLogs)
-      .map(k => parseInt(k.match(/^block(\d+)-/)?.[1])).filter(Boolean);
-    const fromMeta = Object.keys(cloudMeta).map(Number).filter(Boolean);
-    const highestBlock = Math.max(1, ...fromLogs, ...fromMeta);
+    const highestBlock = highestBlockNumber(parsedLogs, cloudMeta);
     const parsedBlock = Math.max(parseInt(data.current_block, 10) || 1, highestBlock);
     setCurrentBlock(parsedBlock);
 
-    // Merge seeds into whatever the cloud returned. The old code REPLACED this map with a
-    // block-1-only seed whenever the column came back empty, deleting the active cycle's entry
-    // — and the autosave effect then wrote that truncated map back to Supabase.
-    const merged = { ...cloudMeta };
-    [1, parsedBlock].forEach(b => {
-      if (!merged[b]) merged[b] = { name: `Block ${b}`, startDate: earliestDateForBlock(parsedLogs, b) || todayLocalISO() };
-    });
+    const merged = seedBlockMetadata(cloudMeta, parsedLogs, parsedBlock);
     setBlockMetadata(merged);
 
     setCurrentWeek(resolveStartWeek(
@@ -1093,7 +1052,7 @@ const WorkoutTracker = () => {
   };
 
   // Does this browser already have a workout template or logs cached locally?
-  // Used to decide whether to show first-run onboarding — never fires for a returning user.
+  // Used to decide whether to show first-run onboarding: never fires for a returning user.
   const hasStoredData = () => {
     try {
       const logs = localStorage.getItem('workout-logs');
@@ -1127,13 +1086,13 @@ const WorkoutTracker = () => {
             .single();
 
           if (error && error.code === 'PGRST116') {
-            // No row exists yet — load local data, it will auto-sync to cloud
+            // No row exists yet: load local data, it will auto-sync to cloud
             await supabase.from('user_data').insert({ id: user.id });
             loadFromLocalStorage();
           } else if (error) {
             throw error;
           } else {
-            // Prefer cloud data — unless this device has a committed save the cloud never
+            // Prefer cloud data: unless this device has a committed save the cloud never
             // confirmed (see SYNC_PENDING_KEY). Then local is newer: load it, and the autosave
             // effect pushes it up and clears the marker.
             const hasCloudData = data.workout_logs && Object.keys(data.workout_logs).length > 0;
@@ -1146,7 +1105,7 @@ const WorkoutTracker = () => {
             }
           }
         } catch (error) {
-          // No internet or Supabase error — silently fall back to local
+          // No internet or Supabase error: silently fall back to local
           console.error('Error loading from Supabase:', error);
           loadFromLocalStorage();
         }
@@ -1239,7 +1198,7 @@ const WorkoutTracker = () => {
   // Remember which week this cycle is on. Stored inside the block's metadata entry so it rides
   // the existing block_metadata JSONB column (no Supabase migration), plus a scalar mirror so
   // the week survives even if that map is lost. The functional updater means this effect does
-  // not depend on blockMetadata and cannot loop — it returns `prev` untouched when unchanged.
+  // not depend on blockMetadata and cannot loop: it returns `prev` untouched when unchanged.
   // It also self-heals a missing entry for the active cycle, which is what kept
   // highestBlockWithData behind currentBlock and made the Save button disappear.
   React.useEffect(() => {
@@ -1251,7 +1210,7 @@ const WorkoutTracker = () => {
     });
     try {
       localStorage.setItem('current-week', JSON.stringify({ block: currentBlock, week: currentWeek }));
-    } catch { /* quota — the metadata copy is the source of truth anyway */ }
+    } catch { /* quota: the metadata copy is the source of truth anyway */ }
   }, [currentBlock, currentWeek, dataLoaded]);
 
   // Debounced save to Supabase. A failed fetch while a save is waiting stays Pending
@@ -1363,7 +1322,7 @@ const WorkoutTracker = () => {
     };
   }, [user, supabase, upsertToSupabase]);
 
-  // Rest timer tick — re-renders every second while running so the countdown display (computed
+  // Rest timer tick: re-renders every second while running so the countdown display (computed
   // from endsAt/Date.now() at render time, not decremented here) stays live. Also fires the
   // completion vibrate/beep exactly once, when remaining first reaches zero.
   React.useEffect(() => {
@@ -1383,12 +1342,18 @@ const WorkoutTracker = () => {
     return () => clearInterval(id);
   }, [restTimer?.running, restTimer?.exIdx, restTimer?.setIdx, restTimer?.endsAt]);
 
-  // Recompute immediately when the tab regains visibility — setInterval is throttled/paused while
-  // backgrounded, but since remaining is derived from a wall-clock timestamp this just needs a nudge.
-  // Reuses this single listener for the session clock too, rather than registering a second one.
+  // Recompute immediately when the phone unlocks or tab regains visibility. Since both timers
+  // are derived from wall-clock timestamps, unlocking settles an already-expired rest timer right
+  // away and nudges the session display without relying on background intervals.
   React.useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        setRestTimer(prev => {
+          if (prev && prev.running && prev.endsAt <= Date.now()) {
+            return { ...prev, running: false, remainingMs: 0 };
+          }
+          return prev;
+        });
         setRestTick(t => t + 1);
         setSessionTick(t => t + 1);
       }
@@ -1397,34 +1362,22 @@ const WorkoutTracker = () => {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
 
-  // Session-clock tick — same shape as the rest-timer tick above: just forces a re-render every
-  // second while running so the elapsed display (computed from startedAt/accumulatedMs at render
-  // time, never decremented here) stays live.
+  // Session-clock tick: forces a re-render every second while running so the elapsed display
+  // (computed from startedAt/accumulatedMs at render time) stays live while the screen is awake.
   React.useEffect(() => {
     if (!sessionTimer || !sessionTimer.running) return;
     const id = setInterval(() => setSessionTick(t => t + 1), 1000);
     return () => clearInterval(id);
   }, [sessionTimer?.running, sessionTimer?.startedAt]);
 
-  // Persist the session clock across refresh/close, restoring it on mount. Unlike the rest timer
-  // (which drops a stale one entirely), a real training session can legitimately run well past an
-  // hour, so a restored RUNNING timer whose elapsed already exceeds 6 hours is restored PAUSED
-  // instead of discarded — the recorded time is still meaningful, it just shouldn't keep silently
-  // climbing in the background.
+  // Persist the session clock across refresh/lock/close and rehydrate via restoreSessionTimer.
   React.useEffect(() => {
     try {
       const saved = localStorage.getItem('workout-session-timer');
       if (!saved) return;
-      const parsed = JSON.parse(saved);
-      if (!parsed || typeof parsed !== 'object') return;
-      if (parsed.running && parsed.startedAt) {
-        const elapsed = parsed.accumulatedMs + (Date.now() - parsed.startedAt);
-        if (elapsed > 6 * 60 * 60 * 1000) {
-          setSessionTimer({ ...parsed, running: false, seeded: false, accumulatedMs: elapsed, startedAt: null });
-          return;
-        }
-      }
-      setSessionTimer(parsed);
+      const restored = restoreSessionTimer(JSON.parse(saved), Date.now());
+      if (restored) setSessionTimer(restored);
+      else localStorage.removeItem('workout-session-timer');
     } catch { /* ignore malformed/unavailable storage */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1484,7 +1437,7 @@ const WorkoutTracker = () => {
   // Single chokepoint for every draft write, so bumping draftsVersion here is enough to make
   // the (non-reactive) localStorage drafts observable by the calendar's recovery banner.
   const writeDraftsObject = (drafts) => {
-    try { localStorage.setItem('workout-drafts', JSON.stringify(drafts)); } catch { /* quota exceeded — drop silently */ }
+    try { localStorage.setItem('workout-drafts', JSON.stringify(drafts)); } catch { /* quota exceeded: drop silently */ }
     setDraftsVersion(v => v + 1);
   };
 
@@ -1517,7 +1470,7 @@ const WorkoutTracker = () => {
     }
   };
 
-  // Plans: exercises set up for a future day that hasn't been trained yet — distinct from a log
+  // Plans: exercises set up for a future day that hasn't been trained yet: distinct from a log
   // (a real, completed workout) and from a draft (in-progress edits to whichever day is open).
   // Ride the existing block_metadata JSONB, same precedent as currentWeek/trainingMaxSnapshot, so
   // plans need no Supabase migration and export/import/cloud sync pick them up for free.
@@ -1571,7 +1524,7 @@ const WorkoutTracker = () => {
     return () => clearTimeout(t);
   }, [importNotice]);
 
-  // Drafts that were never committed — the sessions a user would call "lost". Keyed off
+  // Drafts that were never committed: the sessions a user would call "lost". Keyed off
   // draftsVersion because localStorage isn't reactive.
   const uncommittedDrafts = useMemo(() => Object.entries(readDrafts())
     .map(([key, d]) => ({ key, ...parseLogKey(key), ...d }))
@@ -1605,7 +1558,7 @@ const WorkoutTracker = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataLoaded]);
 
-  // Debounced draft write — skipped until the exercises/date actually differ from what the day
+  // Debounced draft write: skipped until the exercises/date actually differ from what the day
   // was opened with, so simply opening and closing a log without editing it writes nothing.
   React.useEffect(() => {
     if (view !== 'log' || !currentLogKey) return;
@@ -1632,7 +1585,7 @@ const WorkoutTracker = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exercises, logDate, view, currentLogKey]);
 
-  // Flush a pending draft write immediately when the tab is hidden/closed — the 500ms debounce
+  // Flush a pending draft write immediately when the tab is hidden/closed: the 500ms debounce
   // can get frozen before it fires on mobile.
   React.useEffect(() => {
     const flushDraft = () => {
@@ -1654,7 +1607,7 @@ const WorkoutTracker = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentLogKey, logDate, exercises]);
 
-  // Native "leave site?" prompt only while a debounced draft write hasn't landed yet (~500ms window) —
+  // Native "leave site?" prompt only while a debounced draft write hasn't landed yet (~500ms window) -
   // switching app tabs (Calendar/Progress/Template) never hits this since it doesn't unload the page.
   React.useEffect(() => {
     const handleBeforeUnload = (e) => {
@@ -1674,7 +1627,7 @@ const WorkoutTracker = () => {
     return () => clearInterval(id);
   }, [view]);
 
-  // Whenever a day's log is opened, expand the first exercise that still has an unchecked set —
+  // Whenever a day's log is opened, expand the first exercise that still has an unchecked set -
   // so coming back mid-workout (from another tab, a restored draft, or a reload) lands on the
   // exercise you're actually on, not exercise 1. Falls back to the first exercise when nothing
   // is checked off yet, or everything is.
@@ -1740,42 +1693,67 @@ const WorkoutTracker = () => {
     return roundToNearest2_5(tm.trainingMax * percentage / 100);
   };
 
-  // Get the best available 1RM for an exercise (explicit TM > estimated 1RM from PRs)
-  const getBest1RM = (exerciseName) => {
-    const tm = lookupTrainingMax(exerciseName);
-    if (tm) return tm.true1RM;
-    const pr = personalRecords[exerciseName]?.estimated1RM?.value;
-    return pr || null;
-  };
-
-  // Suggest weight from reps using best available 1RM, returns { weight, pct, source }
-  const getSuggestedWeight = (exerciseName, reps) => {
-    const pct = repToTMPercent(reps);
-    if (!pct) return null;
-    const base = getBest1RM(exerciseName);
-    if (!base) return null;
-    return { weight: roundToNearest2_5(base * pct / 100), pct, source: lookupTrainingMax(exerciseName) ? 'tm' : 'e1rm' };
-  };
-
   const saveTrainingMax = (exerciseName, true1RM, pct = DEFAULT_TM_PERCENT) => {
     setTrainingMaxes(prev => foldTrainingMax(prev, exerciseName, true1RM, pct, todayLocalISO(), { historySource: 'manual' }));
   };
 
-  // Rep-to-TM-percentage lookup (standard powerlifting percentage chart)
-  const REP_PERCENTAGES = { 1:100, 2:95, 3:92, 4:89, 5:86, 6:83, 7:80, 8:78, 9:76, 10:74, 11:72, 12:70, 15:65, 20:60 };
-
-  const repToTMPercent = (reps) => {
-    const r = parseInt(reps);
-    if (!r || r < 1) return null;
-    if (REP_PERCENTAGES[r] !== undefined) return REP_PERCENTAGES[r];
-    const keys = Object.keys(REP_PERCENTAGES).map(Number).sort((a, b) => a - b);
-    for (let i = 0; i < keys.length - 1; i++) {
-      if (r > keys[i] && r < keys[i + 1]) {
-        const t = (r - keys[i]) / (keys[i + 1] - keys[i]);
-        return Math.round(REP_PERCENTAGES[keys[i]] * (1 - t) + REP_PERCENTAGES[keys[i + 1]] * t);
-      }
-    }
-    return r > 20 ? 55 : null;
+  // Shared helper so both renameExercise and mergeExercises keep plans, TM snapshots, template
+  // links, and in-progress drafts in sync.
+  const relabelMetadataAndDrafts = (sources, toName) => {
+    setBlocks(prev => {
+      const nb = structuredClone(prev);
+      Object.values(nb[0]?.template || {}).forEach(day =>
+        (day.exercises || []).forEach(ex => {
+          if (sources.has(ex.name)) ex.name = toName;
+          if (sources.has(ex.tmLink)) ex.tmLink = toName;
+        })
+      );
+      return nb;
+    });
+    setBlockMetadata(prev => {
+      const updated = { ...prev };
+      Object.entries(updated).forEach(([blockKey, meta]) => {
+        if (!meta) return;
+        let nextMeta = meta;
+        const plans = meta.plans;
+        if (plans) {
+          const newPlans = {};
+          Object.entries(plans).forEach(([pk, plan]) => {
+            newPlans[pk] = {
+              ...plan,
+              exercises: (plan.exercises || []).map(ex =>
+                sources.has(ex.name) ? { ...ex, name: toName } : ex
+              )
+            };
+          });
+          nextMeta = { ...nextMeta, plans: newPlans };
+        }
+        const snap = meta.trainingMaxSnapshot;
+        if (snap) {
+          const newSnap = { ...snap };
+          sources.forEach(src => {
+            if (newSnap[src]) {
+              newSnap[toName] = { ...newSnap[src], ...(newSnap[toName] || {}) };
+              delete newSnap[src];
+            }
+          });
+          nextMeta = { ...nextMeta, trainingMaxSnapshot: newSnap };
+        }
+        if (nextMeta !== meta) updated[blockKey] = nextMeta;
+      });
+      return updated;
+    });
+    const drafts = readDrafts();
+    let draftsTouched = false;
+    Object.values(drafts).forEach(draft => {
+      (draft.exercises || []).forEach(ex => {
+        if (sources.has(ex.name)) {
+          ex.name = toName;
+          draftsTouched = true;
+        }
+      });
+    });
+    if (draftsTouched) writeDraftsObject(drafts);
   };
 
   const renameExercise = (oldName, newName) => {
@@ -1788,7 +1766,6 @@ const WorkoutTracker = () => {
       mergeExercises([oldName], conflict);
       return;
     }
-    // Rename in all workout logs
     setWorkoutLogs(prev => {
       const updated = {};
       Object.entries(prev).forEach(([key, log]) => {
@@ -1801,7 +1778,6 @@ const WorkoutTracker = () => {
       });
       return updated;
     });
-    // Rename in personal records
     setPersonalRecords(prev => {
       if (!prev[oldName]) return prev;
       const updated = { ...prev };
@@ -1809,7 +1785,6 @@ const WorkoutTracker = () => {
       delete updated[oldName];
       return updated;
     });
-    // Rename in training maxes
     setTrainingMaxes(prev => {
       if (!prev[oldName]) return prev;
       const updated = { ...prev };
@@ -1817,14 +1792,8 @@ const WorkoutTracker = () => {
       delete updated[oldName];
       return updated;
     });
-    // Rename in template exercises
-    setBlocks(prev => {
-      const newBlocks = JSON.parse(JSON.stringify(prev));
-      Object.values(newBlocks[0]?.template || {}).forEach(day => {
-        day.exercises?.forEach(ex => { if (ex.name === oldName) ex.name = n; });
-      });
-      return newBlocks;
-    });
+    relabelMetadataAndDrafts(new Set([oldName]), n);
+    if (selectedExerciseHistory === oldName) setSelectedExerciseHistory(n);
   };
 
   const deleteExercise = (name) => {
@@ -2021,7 +1990,7 @@ const WorkoutTracker = () => {
       }
 
       // Check estimated 1RM. Sets above E1RM_MAX_REPS yield 0 (Epley isn't reliable that high),
-      // and a 0 is the absence of an estimate — never a PR.
+      // and a 0 is the absence of an estimate: never a PR.
       if (estimated1RM > 0 && (!currentPRs.estimated1RM || estimated1RM > currentPRs.estimated1RM.value)) {
         prsDetected.push({
           type: 'estimated1RM',
@@ -2040,7 +2009,7 @@ const WorkoutTracker = () => {
 
   // Returns a NEW personal-records map with this exercise folded in. Takes the base map as an
   // argument rather than reading `personalRecords` from the closure so it can be reduced over
-  // every exercise in a session — the old version spread the render-time state on each call,
+  // every exercise in a session: the old version spread the render-time state on each call,
   // so saving a 5-exercise workout kept only the last exercise's PRs.
   const computePRsForExercise = (basePRs, exerciseName, sets, logDate, logKey, exerciseType = 'strength') => {
     const currentPRs = basePRs[exerciseName] || {};
@@ -2158,7 +2127,7 @@ const WorkoutTracker = () => {
           updatedPRs[maxRepsKey] = { reps, weight, date: logDate, logKey };
         }
 
-        // Update estimated 1RM (0 means no usable estimate — see checkForPRs)
+        // Update estimated 1RM (0 means no usable estimate: see checkForPRs)
         if (estimated1RM > 0 && (!updatedPRs.estimated1RM || estimated1RM > updatedPRs.estimated1RM.value)) {
           updatedPRs.estimated1RM = { value: estimated1RM, date: logDate, logKey, weight, reps };
         }
@@ -2200,33 +2169,33 @@ const WorkoutTracker = () => {
           }
         } else if (exerciseType === 'bodyweight') {
           if (type === 'reps') {
-            value = Math.max(...pset.map(s => parseInt(s.reps) || 0));
+            value = Math.max(0, ...pset.map(s => parseInt(s.reps, 10) || 0));
           } else if (type === 'holdTime') {
-            value = Math.max(...pset.map(s => parseInt(s.holdTime) || 0));
+            value = Math.max(0, ...pset.map(s => parseInt(s.holdTime, 10) || 0));
           }
         } else if (exerciseType === 'tabata') {
           // Tabata chart types
           if (type === 'rounds') {
             // Total rounds in session
-            value = pset.reduce((sum, s) => sum + (parseInt(s.rounds) || 0), 0);
+            value = pset.reduce((sum, s) => sum + (parseInt(s.rounds, 10) || 0), 0);
           } else if (type === 'sets') {
             // Number of sets completed
-            value = pset.filter(s => parseInt(s.rounds) > 0).length;
+            value = pset.filter(s => parseInt(s.rounds, 10) > 0).length;
           }
         } else {
           // Strength chart types
           if (type === 'e1rm') {
             // Best estimated 1RM (Epley) across the session's sets
-            value = Math.max(...pset.map(s => calculateEstimated1RM(s.weight, s.reps)));
+            value = Math.max(0, ...pset.map(s => calculateEstimated1RM(s.weight, s.reps)));
           } else if (type === 'weight') {
             // Max weight in the session
-            value = Math.max(...pset.map(s => parseFloat(s.weight) || 0));
+            value = Math.max(0, ...pset.map(s => parseFloat(s.weight) || 0));
           } else if (type === 'volume') {
             // Total volume for the session
             value = calculateVolume(pset);
           } else if (type === 'reps') {
             // Max reps in the session
-            value = Math.max(...pset.map(s => parseFloat(s.reps) || 0));
+            value = Math.max(0, ...pset.map(s => parseFloat(s.reps) || 0));
           }
         }
 
@@ -2425,7 +2394,7 @@ const WorkoutTracker = () => {
       'Use your Week 1 workouts as the template baseline?\n\nThis updates each day\'s exercises and default % of TM. Weekly progressions you\'ve already set are kept.'
     )) return;
 
-    const newBlocks = [...blocks];
+    const newBlocks = structuredClone(blocks);
 
     allDays.forEach(day => {
       const log = workoutLogs[`block${currentBlock}-week1-${day}`];
@@ -2492,6 +2461,8 @@ const WorkoutTracker = () => {
       )) return;
     }
     await supabase.auth.signOut();
+    setSessionTimer(null);
+    stopRestTimer();
     localStorage.removeItem('workout-logs');
     localStorage.removeItem('workout-blocks');
     localStorage.removeItem('personal-records');
@@ -2499,16 +2470,20 @@ const WorkoutTracker = () => {
     localStorage.removeItem('current-week');
     localStorage.removeItem('block-metadata');
     localStorage.removeItem('training-maxes');
+    localStorage.removeItem('workout-drafts');
+    localStorage.removeItem('workout-session-timer');
+    localStorage.removeItem('rest-timer');
+    localStorage.removeItem(PRE_IMPORT_BACKUP_KEY);
     localStorage.removeItem(SYNC_PENDING_KEY);
   };
 
   // Days shown on the Calendar: any day defined in the template, or that has a log this week
-  // (so a Saturday/Sunday workout — buildable in the Template editor — is reachable here too).
+  // (so a Saturday/Sunday workout: buildable in the Template editor: is reachable here too).
   const visibleDays = useMemo(() => ALL_DAYS.filter(d =>
     blocks[0]?.template?.[d] || workoutLogs[`block${currentBlock}-week${currentWeek}-${d}`]
   ), [blocks, workoutLogs, currentBlock, currentWeek]);
 
-  // The slot to pick up on — drives the "Next up" marker on the calendar. Recomputed from
+  // The slot to pick up on: drives the "Next up" marker on the calendar. Recomputed from
   // workoutLogs, so it advances on its own the moment a workout is saved.
   const nextUpSlot = useMemo(
     () => getNextUpSlot(currentBlock, workoutLogs, blocks[0]?.template),
@@ -2547,11 +2522,15 @@ const WorkoutTracker = () => {
         });
       }
     });
-    return history.sort((a, b) => new Date(b.date) - new Date(a.date));
+    return history.sort((a, b) => {
+      const ta = parseLocalDate(a.date)?.getTime() || 0;
+      const tb = parseLocalDate(b.date)?.getTime() || 0;
+      return tb - ta;
+    });
   };
 
   // Reset the Exercise Trend chart's metric to that exercise's type-appropriate default whenever
-  // the selected exercise changes — otherwise chartType can be left on a metric ('e1rm', say) that
+  // the selected exercise changes: otherwise chartType can be left on a metric ('e1rm', say) that
   // doesn't exist for the newly-selected exercise's type, rendering an empty chart with no
   // highlighted toggle button.
   React.useEffect(() => {
@@ -2568,30 +2547,8 @@ const WorkoutTracker = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedExerciseHistory]);
 
-  // Get all unique exercise names for fuzzy search (deduplicated by case)
-  const getAllExerciseNames = useMemo(() => {
-    const nameMap = new Map(); // lowercase -> { name, count }
-    Object.values(workoutLogs).forEach(log => {
-      if (log.exercises) {
-        log.exercises.forEach(ex => {
-          if (ex.name) {
-            const key = ex.name.toLowerCase().trim();
-            const existing = nameMap.get(key);
-            if (existing) {
-              existing.count++;
-              // Keep the version that's used more often
-            } else {
-              nameMap.set(key, { name: ex.name.trim(), count: 1 });
-            }
-          }
-        });
-      }
-    });
-    return Array.from(nameMap.values()).map(v => v.name);
-  }, [workoutLogs]);
-
-  // The 6 most-frequently-logged exercises — the quick-select chips above the Progress trend chart
-  const topExerciseNames = useMemo(() => {
+  // Unique exercise names and session counts across logs (deduplicated case-insensitively).
+  const exerciseNameCounts = useMemo(() => {
     const nameMap = new Map();
     Object.values(workoutLogs).forEach(log => {
       if (log.exercises) {
@@ -2605,11 +2562,19 @@ const WorkoutTracker = () => {
         });
       }
     });
-    return Array.from(nameMap.values())
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6)
-      .map(v => v.name);
+    return Array.from(nameMap.values());
   }, [workoutLogs]);
+
+  const getAllExerciseNames = useMemo(
+    () => exerciseNameCounts.map(v => v.name),
+    [exerciseNameCounts]
+  );
+
+  // The 6 most-frequently-logged exercises: quick-select chips above the Progress trend chart
+  const topExerciseNames = useMemo(
+    () => [...exerciseNameCounts].sort((a, b) => b.count - a.count).slice(0, 6).map(v => v.name),
+    [exerciseNameCounts]
+  );
 
   // Fuse instance for fuzzy search
   const fuse = useMemo(() => {
@@ -2621,7 +2586,7 @@ const WorkoutTracker = () => {
     });
   }, [getAllExerciseNames]);
 
-  // Every exercise name known anywhere — logs, training maxes, and the template.
+  // Every exercise name known anywhere: logs, training maxes, and the template.
   // Used as the candidate pool for duplicate detection.
   const allKnownExerciseNames = useMemo(() => {
     const seen = new Map(); // lowercase -> display name
@@ -2671,7 +2636,7 @@ const WorkoutTracker = () => {
   };
 
   // Build training-max suggestions from the strength exercises just logged.
-  // Never writes state — returns a list the user confirms in a modal. Only MANUAL TMs are proposed:
+  // Never writes state: returns a list the user confirms in a modal. Only MANUAL TMs are proposed:
   // missing TMs are created, and auto TMs raised, by buildAutoTrainingMaxes (v3.2).
   const buildTMSuggestions = (exerciseList) => {
     const tmKeys = Object.keys(trainingMaxes);
@@ -2917,11 +2882,11 @@ const WorkoutTracker = () => {
     setWorkoutLogs(newLogs);
     // Recompute PRs from the merged logs so nothing is lost or double-counted.
     setPersonalRecords(migrateHistoricalPRs(newLogs));
-    // Fold training maxes — keep the highest true1RM across the whole cluster.
+    // Fold training maxes: keep the highest true1RM across the whole cluster.
     setTrainingMaxes(prev => {
       const updated = { ...prev };
       let best = updated[toName] || null;
-      // The merged TM stays auto only if every entry was auto — one manual TM in the cluster means
+      // The merged TM stays auto only if every entry was auto: one manual TM in the cluster means
       // the user set this lift, so the winner's flag mustn't silently hand it to auto-raise.
       let allAuto = !best || !!best.auto;
       sources.forEach(src => {
@@ -2936,61 +2901,10 @@ const WorkoutTracker = () => {
       }
       return updated;
     });
-    // Relabel template exercises.
-    setBlocks(prev => {
-      const nb = JSON.parse(JSON.stringify(prev));
-      Object.values(nb[0]?.template || {}).forEach(day =>
-        (day.exercises || []).forEach(ex => {
-          if (sources.has(ex.name)) ex.name = toName;
-          if (sources.has(ex.tmLink)) ex.tmLink = toName;
-        })
-      );
-      return nb;
-    });
-    setBlockMetadata(prev => {
-      const updated = { ...prev };
-      Object.entries(updated).forEach(([blockKey, meta]) => {
-        if (!meta) return;
-        let nextMeta = meta;
-        const plans = meta.plans;
-        if (plans) {
-          const newPlans = {};
-          Object.entries(plans).forEach(([pk, plan]) => {
-            newPlans[pk] = {
-              ...plan,
-              exercises: (plan.exercises || []).map(ex =>
-                sources.has(ex.name) ? { ...ex, name: toName } : ex
-              )
-            };
-          });
-          nextMeta = { ...nextMeta, plans: newPlans };
-        }
-        const snap = meta.trainingMaxSnapshot;
-        if (snap) {
-          const newSnap = { ...snap };
-          sources.forEach(src => {
-            if (newSnap[src]) {
-              newSnap[toName] = { ...newSnap[src], ...(newSnap[toName] || {}) };
-              delete newSnap[src];
-            }
-          });
-          nextMeta = { ...nextMeta, trainingMaxSnapshot: newSnap };
-        }
-        if (nextMeta !== meta) updated[blockKey] = nextMeta;
-      });
-      return updated;
-    });
-    const drafts = readDrafts();
-    let draftsTouched = false;
-    Object.values(drafts).forEach(draft => {
-      (draft.exercises || []).forEach(ex => {
-        if (sources.has(ex.name)) {
-          ex.name = toName;
-          draftsTouched = true;
-        }
-      });
-    });
-    if (draftsTouched) writeDraftsObject(drafts);
+    relabelMetadataAndDrafts(sources, toName);
+    if (selectedExerciseHistory && sources.has(selectedExerciseHistory)) {
+      setSelectedExerciseHistory(toName);
+    }
   };
 
   const calculateVolume = (sets) => {
@@ -3002,7 +2916,7 @@ const WorkoutTracker = () => {
     }, 0);
   };
 
-  // Total strength volume logged across a block — the "am I progressing" stat tile + block chart
+  // Total strength volume logged across a block: the "am I progressing" stat tile + block chart
   const getTotalVolumeForBlock = (blockNum) => {
     return Object.entries(workoutLogs)
       .filter(([k]) => k.startsWith(`block${blockNum}-`))
@@ -3012,8 +2926,12 @@ const WorkoutTracker = () => {
   };
 
   const getSessionsInLastNDays = (days) => {
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    return Object.values(workoutLogs).filter(log => log.date && new Date(log.date).getTime() >= cutoff).length;
+    const today = new Date();
+    const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() - days).getTime();
+    return Object.values(workoutLogs).filter(log => {
+      const d = parseLocalDate(log.date);
+      return d && d.getTime() >= cutoff;
+    }).length;
   };
 
   // Total strength volume per week within a block, for the block volume bar chart
@@ -3031,17 +2949,12 @@ const WorkoutTracker = () => {
       .sort((a, b) => a.weekNum - b.weekNum);
   };
 
-  // Highest block number with any data (logs or metadata) — drives block-nav caps and
-  // read-only-history behavior. `currentBlock` is the block currently being viewed, which
-  // may be less than this while browsing history.
-  const highestBlockWithData = useMemo(() => {
-    const fromLogs = Object.keys(workoutLogs)
-      .map(k => parseInt(k.match(/^block(\d+)-/)?.[1])).filter(Boolean);
-    const fromMeta = Object.keys(blockMetadata).map(Number).filter(Boolean);
-    return Math.max(1, ...fromLogs, ...fromMeta);
-  }, [workoutLogs, blockMetadata]);
+  const highestBlockWithData = useMemo(
+    () => highestBlockNumber(workoutLogs, blockMetadata),
+    [workoutLogs, blockMetadata]
+  );
 
-  // A workout needs at least one named exercise to be worth logging — otherwise Save would
+  // A workout needs at least one named exercise to be worth logging: otherwise Save would
   // write `exercises: []` and the calendar would show the day as completed.
   const hasSaveableExercise = useMemo(
     () => exercises.some(ex => ex.name && String(ex.name).trim()),
@@ -3051,7 +2964,7 @@ const WorkoutTracker = () => {
   // A "planning" day is a day being set up ahead of time, not trained yet: it has no saved log,
   // it sits after nextUpSlot (a later week, or the same week at a later ALL_DAYS position), and
   // nothing on it has been marked completed. The moment a set is checked off, it's a real workout
-  // in progress even if it's technically ahead of schedule — so this flips back to logging mode
+  // in progress even if it's technically ahead of schedule: so this flips back to logging mode
   // rather than staying stuck offering "Save Plan" for a workout someone is actually doing.
   const isPlanningDay = useMemo(() => {
     if (!selectedDay || !currentLogKey || workoutLogs[currentLogKey]) return false;
@@ -3104,7 +3017,7 @@ const WorkoutTracker = () => {
     return 'decreased';
   };
 
-  // Touch-friendly reorder (drag-and-drop doesn't work on touch) — swaps exercise at idx with its neighbor.
+  // Touch-friendly reorder (drag-and-drop doesn't work on touch): swaps exercise at idx with its neighbor.
   const moveExercise = (idx, direction) => {
     const targetIdx = idx + direction;
     if (targetIdx < 0 || targetIdx >= exercises.length) return;
@@ -3115,7 +3028,7 @@ const WorkoutTracker = () => {
   };
 
   // Commits the workout currently in the log view. This is the ONLY path that turns a session
-  // into a real log entry — the autosaved draft is not a save — so it deliberately proves the
+  // into a real log entry: the autosaved draft is not a save: so it deliberately proves the
   // write landed before throwing anything away. Previously it deleted the draft up front and
   // left persistence to a useEffect that swallows quota errors, so a failed save destroyed the
   // session while the UI navigated away as if it had worked.
@@ -3168,7 +3081,7 @@ const WorkoutTracker = () => {
       saveDraftNow(); // make sure the session is on disk before telling the user anything failed
       setSaveNotice({
         kind: 'error',
-        message: "Couldn't save — your device storage may be full. Your workout is kept as a draft; free up space and press Save again."
+        message: "Couldn't save: your device storage may be full. Your workout is kept as a draft; free up space and press Save again."
       });
       return; // draft kept, PRs not recorded, timers still running, no navigation
     }
@@ -3187,15 +3100,15 @@ const WorkoutTracker = () => {
       prev
     ));
 
-    // Committed — the draft, the rest timer and the session clock no longer apply. And if this
-    // slot had a plan, it's now a real log, so the plan is redundant — drop it.
+    // Committed: the draft, the rest timer and the session clock no longer apply. And if this
+    // slot had a plan, it's now a real log, so the plan is redundant: drop it.
     deleteDraft(logKey);
     deletePlan(currentBlock, currentWeek, selectedDay);
     setDraftSavedAt(null);
     setDraftBanner(null);
     setPlanBanner(null);
     stopRestTimer();
-    setSessionTimer(null);
+    setSessionTimer(prev => (prev && prev.logKey === logKey ? null : prev));
     // Re-baseline the dirty check so closing a just-saved workout doesn't prompt to save it again
     openedSnapshotRef.current = JSON.stringify({ exercises, logDate });
 
@@ -3227,7 +3140,7 @@ const WorkoutTracker = () => {
   };
 
   // Save Plan: the non-log way to set up a future day ahead of time. Deliberately does NOT
-  // touch workoutLogs, personalRecords, TM suggestions or currentWeek — those are what a real
+  // touch workoutLogs, personalRecords, TM suggestions or currentWeek: those are what a real
   // Save Workout means, and letting a plan hijack them (via getNextUpSlot, the week, PRs, TM
   // raises, "last session") is exactly the bug this feature exists to avoid.
   const handleSavePlan = () => {
@@ -3254,7 +3167,7 @@ const WorkoutTracker = () => {
     setDraftSavedAt(null);
     setDraftBanner(null);
     setPlanBanner(null);
-    setSessionTimer(null);
+    setSessionTimer(prev => (prev && prev.logKey === currentLogKey ? null : prev));
     stopRestTimer();
     // Re-baseline the dirty check so closing right after Save Plan doesn't prompt the exit guard.
     openedSnapshotRef.current = JSON.stringify({ exercises, logDate });
@@ -3267,10 +3180,64 @@ const WorkoutTracker = () => {
     setView('calendar');
   };
 
-  // Opens a day's log: restores an in-progress draft if one exists (unless skipDraft, used by
-  // "Start fresh"), else loads the saved log, else prefills from last week or the template.
-  // `week` lets the unsaved-drafts banner jump straight to a draft sitting in another week;
-  // it's batched with setView so the log view — and the save it produces — lands on that week.
+  // Build fresh log exercises from a template day for a given week, applying weeklyProgression
+  // overrides and percentage-of-TM auto-fill. Shared by loadDayIntoLogView and "Use Template".
+  const buildExercisesFromTemplate = (workout, week) => (workout?.exercises || []).map(ex => {
+    const exType = ex.type || 'strength';
+    const rx = prescriptionForWeek(ex, week);
+    const tmLookup = ex.tmLink || ex.name;
+    const pctWeight = (rx.pct && exType === 'strength') ? getPercentageWeight(tmLookup, rx.pct) : null;
+    const targetReps = parseTargetReps(rx.reps);
+    return {
+      name: ex.name,
+      type: exType,
+      technique: ex.technique,
+      templateTarget: rx.label,
+      templatePercentage: rx.pct || null,
+      templateReps: rx.reps || null,
+      templateRest: ex.rest || null,
+      tmLink: ex.tmLink || null,
+      sets: Array(parseInt(rx.sets, 10) || 3).fill(null).map(() => ({
+        weight: pctWeight ? String(pctWeight) : '',
+        reps: targetReps,
+        weightSource: pctWeight ? 'tm-pct' : 'manual'
+      })),
+      notes: ''
+    };
+  });
+
+  // Immutable update helpers so template and log-view edits never mutate React state in place.
+  const updateTemplateBlock = (mutator) => {
+    setBlocks(prev => {
+      const next = structuredClone(prev);
+      if (next[0]) mutator(next[0]);
+      return next;
+    });
+  };
+
+  const updateExercise = (exIdx, mutator) => {
+    setExercises(prev => prev.map((ex, idx) => {
+      if (idx !== exIdx) return ex;
+      const copy = { ...ex, sets: ex.sets ? ex.sets.map(s => ({ ...s })) : [] };
+      mutator(copy);
+      return copy;
+    }));
+  };
+
+  const updateExerciseSet = (exIdx, setIdx, mutator) => {
+    setExercises(prev => prev.map((ex, idx) => {
+      if (idx !== exIdx) return ex;
+      return {
+        ...ex,
+        sets: ex.sets.map((s, sIdx) => {
+          if (sIdx !== setIdx) return s;
+          const nextSet = { ...s };
+          mutator(nextSet);
+          return nextSet;
+        })
+      };
+    }));
+  };
   const loadDayIntoLogView = (day, { skipDraft = false, skipPlan = false, week = currentWeek } = {}) => {
     const logKey = `block${currentBlock}-week${week}-${day}`;
     if (week !== currentWeek) setCurrentWeek(week);
@@ -3298,7 +3265,7 @@ const WorkoutTracker = () => {
       if (draft) {
         const draftHasCompletedSets = (draft.exercises || []).some(ex => (ex.sets || []).some(s => s.completed));
         // A draft opened for a future day was originally dated the planning day, not today. Only
-        // trust the stored date once real work has been marked done on it — that's the point a
+        // trust the stored date once real work has been marked done on it: that's the point a
         // draft stops being a plan-in-progress and becomes an actual in-progress session. A draft
         // of an already-saved log is an edit to that workout, so it always keeps its own date.
         const keepDraftDate = draftHasCompletedSets || !!workoutLogs[logKey];
@@ -3326,12 +3293,12 @@ const WorkoutTracker = () => {
     if (existingLog) {
       setLogDate(existingLog.date);
       // Deep copy: existingLog.exercises are live references into workoutLogs state, and set-input
-      // handlers mutate exercise/set objects in place after a shallow array copy — without cloning
+      // handlers mutate exercise/set objects in place after a shallow array copy: without cloning
       // here, editing a saved workout would mutate workoutLogs directly.
       setExercises(structuredClone(existingLog.exercises));
       setPrefilled(false);
     } else if (plan) {
-      // A plan is always reopened dated today, never the day it was planned on — it isn't a
+      // A plan is always reopened dated today, never the day it was planned on: it isn't a
       // workout until Save Workout actually logs it.
       setLogDate(todayLocalISO());
       setExercises(structuredClone(plan.exercises));
@@ -3341,7 +3308,7 @@ const WorkoutTracker = () => {
       setLogDate(todayLocalISO());
 
       // Last week's log is only the starting load. Set count and reps come from this week's
-      // template row — the same prescriptionForWeek result the calendar card prints — and the
+      // template row: the same prescriptionForWeek result the calendar card prints: and the
       // set list is grown or trimmed to that count. A percentage that resolves to a training
       // max replaces every set's weight; otherwise each set keeps the weight logged last week
       // (a set added past last week repeats the last logged weight).
@@ -3375,43 +3342,7 @@ const WorkoutTracker = () => {
         }));
         setPrefilled(true);
       } else {
-        setExercises(workout?.exercises.map(ex => {
-          const exType = ex.type || 'strength';
-
-          // Apply weekly progression override if one exists for the week being opened
-          const weekOverride = ex.weeklyProgression?.find(w => w.week === week) ?? null;
-          const effectivePct  = weekOverride?.percentage  ?? ex.percentage;
-          const effectiveSets = weekOverride?.sets        ?? ex.sets;
-          const effectiveReps = weekOverride?.reps        ?? ex.reps;
-
-          // Auto-fill weight from % of TM (use tmLink if set)
-          const tmLookup = ex.tmLink || ex.name;
-          const pctWeight = (effectivePct && exType === 'strength')
-            ? getPercentageWeight(tmLookup, effectivePct)
-            : null;
-          const targetReps = parseTargetReps(effectiveReps);
-          return {
-            name: ex.name,
-            type: exType,
-            technique: ex.technique,
-            templateTarget: prescriptionForWeek({
-              ...ex,
-              sets: effectiveSets,
-              reps: effectiveReps,
-              percentage: effectivePct,
-            }, week).label,
-            templatePercentage: effectivePct || null,
-            templateReps: effectiveReps || null,
-            templateRest: ex.rest || null,
-            tmLink: ex.tmLink || null,
-            sets: Array(parseInt(effectiveSets) || 3).fill(null).map(() => ({
-              weight: pctWeight ? String(pctWeight) : '',
-              reps: targetReps,
-              weightSource: pctWeight ? 'tm-pct' : 'manual'
-            })),
-            notes: ''
-          };
-        }) || []);
+        setExercises(buildExercisesFromTemplate(workout, week));
         setPrefilled(false);
       }
     }
@@ -3484,7 +3415,7 @@ const WorkoutTracker = () => {
 
   // Toggles a set's completed flag. Completing a set prefills empty fields, auto-starts the rest
   // timer (using the exercise's template rest if it parses, else the user's default duration),
-  // and — once every set in the card is done — auto-advances the accordion to the next exercise
+  // and: once every set in the card is done: auto-advances the accordion to the next exercise
   // that still has incomplete sets (unless the user is mid-typing in a field).
   const toggleSetCompleted = (exIdx, setIdx) => {
     const newExercises = [...exercises];
@@ -3663,7 +3594,7 @@ const WorkoutTracker = () => {
               </div>
             </div>
 
-            {/* Exercise Trend — the hero chart: pick a frequently-logged exercise or search for one */}
+            {/* Exercise Trend: the hero chart: pick a frequently-logged exercise or search for one */}
             <div className="bg-gray-800 p-4 md:p-6 rounded-lg border border-gray-700">
               <h3 className="font-semibold text-gray-100 mb-3 flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-emerald-400" />
@@ -3952,7 +3883,7 @@ const WorkoutTracker = () => {
                           </div>
                         </div>
                       )}
-                      {personalRecords[selectedExerciseHistory].maxReps && (
+                      {personalRecords[selectedExerciseHistory].maxReps && personalRecords[selectedExerciseHistory].maxReps.weight != null && (
                         <div className="bg-gray-800/60 rounded-lg p-3 border border-gray-700">
                           <div className="text-xs text-gray-400 mb-1">Max Reps</div>
                           <div className="text-lg font-bold text-blue-400">
@@ -4185,7 +4116,7 @@ const WorkoutTracker = () => {
               )}
             </div>
 
-            {/* Block volume — total strength volume per week for the current block */}
+            {/* Block volume: total strength volume per week for the current block */}
             <div className="bg-gray-800 p-4 md:p-6 rounded-lg border border-gray-700">
               <h3 className="font-semibold text-gray-100 mb-3">Block Volume by Week</h3>
               {(() => {
@@ -4214,7 +4145,7 @@ const WorkoutTracker = () => {
               })()}
             </div>
 
-            {/* Training Maxes — collapsed by default, this is admin/reference not a trend */}
+            {/* Training Maxes: collapsed by default, this is admin/reference not a trend */}
             <div className="bg-gray-800 p-4 rounded-lg border border-gray-700">
               <button
                 onClick={() => setTmSectionOpen(o => !o)}
@@ -4252,7 +4183,7 @@ const WorkoutTracker = () => {
                     </button>
                   </div>
                   {Object.keys(trainingMaxes).length === 0 ? (
-                    <p className="text-gray-400 text-sm">No training maxes yet — one is created automatically for each strength exercise you log (sets of 12 reps or fewer).</p>
+                    <p className="text-gray-400 text-sm">No training maxes yet: one is created automatically for each strength exercise you log (sets of 12 reps or fewer).</p>
                   ) : (
                     <div className="grid md:grid-cols-2 gap-2">
                       {Object.entries(trainingMaxes)
@@ -4266,7 +4197,7 @@ const WorkoutTracker = () => {
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 min-w-0">
                                   <p className="font-medium text-gray-100 text-sm truncate min-w-0">{name}</p>
-                                  {tm.auto && <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-900/40 text-purple-300 border border-purple-700/40 whitespace-nowrap" title="Set automatically from your best logged set (Epley e1RM, 12 reps or fewer). Edit it to take control — then it only changes when you confirm.">Auto</span>}
+                                  {tm.auto && <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-900/40 text-purple-300 border border-purple-700/40 whitespace-nowrap" title="Set automatically from your best logged set (Epley e1RM, 12 reps or fewer). Edit it to take control: then it only changes when you confirm.">Auto</span>}
                                 </div>
                                 <p className="text-xs text-gray-400 mt-0.5">
                                   1RM: {tm.true1RM} lb · {tm.trainingMaxPercent}% →{' '}
@@ -4312,7 +4243,7 @@ const WorkoutTracker = () => {
               )}
             </div>
 
-            {/* Manage Exercises — admin, not progress, so it lives collapsed at the bottom */}
+            {/* Manage Exercises: admin, not progress, so it lives collapsed at the bottom */}
             <div className="bg-gray-800 p-4 rounded-lg border border-gray-700">
               <button
                 onClick={() => setManageExOpen(o => !o)}
@@ -4326,7 +4257,7 @@ const WorkoutTracker = () => {
               </button>
               {manageExOpen && (
                 <div className="mt-3">
-                  {/* Manual PR rebuild — PRs are no longer auto-migrated on load, so give users an escape hatch after editing/deleting logs */}
+                  {/* Manual PR rebuild: PRs are no longer auto-migrated on load, so give users an escape hatch after editing/deleting logs */}
                   <div className="mb-4 flex items-center justify-between gap-3 p-3 bg-gray-900/40 rounded-lg border border-gray-700">
                     <p className="text-xs text-gray-400">
                       Rebuild all personal records from your workout logs. Use this after editing or deleting logged sets.
@@ -4345,11 +4276,11 @@ const WorkoutTracker = () => {
                     </button>
                   </div>
 
-                  {/* Possible duplicates — clusters of similarly-named exercises that can be merged */}
+                  {/* Possible duplicates: clusters of similarly-named exercises that can be merged */}
                   {duplicateClusters.length > 0 && (
                     <div className="mb-4 p-3 bg-amber-900/20 border border-amber-700/40 rounded-lg">
                       <p className="text-xs font-semibold text-amber-300 mb-2">
-                        Possible duplicates ({duplicateClusters.length}) — pick the name to keep, then merge.
+                        Possible duplicates ({duplicateClusters.length}): pick the name to keep, then merge.
                       </p>
                       <div className="space-y-3">
                         {duplicateClusters.map(cluster => {
@@ -4438,7 +4369,7 @@ const WorkoutTracker = () => {
                                   <span className="flex-1 text-sm text-gray-200">{name}</span>
                                   <button
                                     onClick={() => { setExRenameTarget(name); setExRenameValue(name); }}
-                                    className="opacity-0 group-hover:opacity-100 p-1 text-gray-400 hover:text-gray-200 transition-opacity"
+                                    className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 p-1 text-gray-400 hover:text-gray-200 transition-opacity"
                                     title="Rename"
                                   ><Edit3 className="w-3.5 h-3.5" /></button>
                                   <button
@@ -4446,7 +4377,7 @@ const WorkoutTracker = () => {
                                       if (window.confirm(`Delete all history for "${name}"? This removes it from all logs and PRs.`))
                                         deleteExercise(name);
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 p-1 text-red-400 hover:text-red-300 transition-opacity"
+                                    className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 p-1 text-red-400 hover:text-red-300 transition-opacity"
                                     title="Delete"
                                   ><Trash2 className="w-3.5 h-3.5" /></button>
                                 </>
@@ -4502,9 +4433,8 @@ const WorkoutTracker = () => {
                     max="52"
                     value={blocks[0]?.weeks || 4}
                     onChange={(e) => {
-                      const newBlocks = [...blocks];
-                      newBlocks[0].weeks = parseInt(e.target.value) || 4;
-                      setBlocks(newBlocks);
+                      const weeks = parseInt(e.target.value, 10) || 4;
+                      updateTemplateBlock(b => { b.weeks = weeks; });
                     }}
                     className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
                   />
@@ -4518,15 +4448,13 @@ const WorkoutTracker = () => {
                 <h3 className="font-semibold text-gray-100">Workout Days</h3>
                 <button
                   onClick={() => {
-                    const newBlocks = [...blocks];
-                    const template = newBlocks[0].template;
-                    const existingDays = Object.keys(template);
-                    const allDays = ALL_DAYS;
-                    const availableDays = allDays.filter(d => !existingDays.includes(d));
-                    if (availableDays.length > 0) {
-                      template[availableDays[0]] = { name: 'New Workout', exercises: [] };
-                      setBlocks(newBlocks);
-                    }
+                    updateTemplateBlock(b => {
+                      const existingDays = Object.keys(b.template);
+                      const availableDays = ALL_DAYS.filter(d => !existingDays.includes(d));
+                      if (availableDays.length > 0) {
+                        b.template[availableDays[0]] = { name: 'New Workout', exercises: [] };
+                      }
+                    });
                   }}
                   className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm flex items-center gap-2"
                 >
@@ -4543,7 +4471,7 @@ const WorkoutTracker = () => {
                     return (
                       <div key={dayKey} className="p-4 rounded-lg border border-gray-700 bg-gray-800">
 
-                        {/* Day header — mirrors calendar card */}
+                        {/* Day header: mirrors calendar card */}
                         <div className="flex items-center justify-between mb-3">
                           <div className="flex-1 min-w-0">
                             <h3 className="font-semibold text-gray-100">
@@ -4553,9 +4481,8 @@ const WorkoutTracker = () => {
                               type="text"
                               value={dayData.name}
                               onChange={(e) => {
-                                const newBlocks = [...blocks];
-                                newBlocks[0].template[dayKey].name = e.target.value;
-                                setBlocks(newBlocks);
+                                const val = e.target.value;
+                                updateTemplateBlock(b => { b.template[dayKey].name = val; });
                               }}
                               className="text-sm text-gray-400 bg-transparent border-none outline-none mt-0.5 w-full"
                               placeholder="Workout name"
@@ -4564,9 +4491,7 @@ const WorkoutTracker = () => {
                           <button
                             onClick={() => {
                               if (window.confirm(`Remove ${dayKey.charAt(0).toUpperCase() + dayKey.slice(1)} from template?`)) {
-                                const newBlocks = [...blocks];
-                                delete newBlocks[0].template[dayKey];
-                                setBlocks(newBlocks);
+                                updateTemplateBlock(b => { delete b.template[dayKey]; });
                               }
                             }}
                             className="ml-3 p-2 text-red-400 hover:bg-red-600/20 rounded-lg"
@@ -4579,7 +4504,7 @@ const WorkoutTracker = () => {
                         <div className="space-y-2">
                           {dayData.exercises.length === 0 && (
                             <p className="text-sm text-gray-500 italic py-2">
-                              No exercises yet — add your first exercise below.
+                              No exercises yet: add your first exercise below.
                             </p>
                           )}
                           {dayData.exercises.map((exercise, exIdx) => {
@@ -4601,11 +4526,12 @@ const WorkoutTracker = () => {
                                     setDragOverTemplateEx(null);
                                     return;
                                   }
-                                  const newBlocks = [...blocks];
-                                  const exList = newBlocks[0].template[dayKey].exercises;
-                                  const [moved] = exList.splice(draggedTemplateEx.exIdx, 1);
-                                  exList.splice(exIdx, 0, moved);
-                                  setBlocks(newBlocks);
+                                  const fromIdx = draggedTemplateEx.exIdx;
+                                  updateTemplateBlock(b => {
+                                    const exList = b.template[dayKey].exercises;
+                                    const [moved] = exList.splice(fromIdx, 1);
+                                    exList.splice(exIdx, 0, moved);
+                                  });
                                   setDraggedTemplateEx(null);
                                   setDragOverTemplateEx(null);
                                 }}
@@ -4626,9 +4552,8 @@ const WorkoutTracker = () => {
                                     type="text"
                                     value={exercise.name}
                                     onChange={(e) => {
-                                      const newBlocks = [...blocks];
-                                      newBlocks[0].template[dayKey].exercises[exIdx].name = e.target.value;
-                                      setBlocks(newBlocks);
+                                      const val = e.target.value;
+                                      updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].name = val; });
                                     }}
                                     className="flex-1 text-sm font-medium text-gray-100 bg-transparent border-none outline-none"
                                     placeholder="Exercise name"
@@ -4642,9 +4567,9 @@ const WorkoutTracker = () => {
                                   <button
                                     onClick={() => {
                                       if (!window.confirm(`Remove "${exercise.name || 'this exercise'}" from the template?`)) return;
-                                      const newBlocks = [...blocks];
-                                      newBlocks[0].template[dayKey].exercises = dayData.exercises.filter((_, i) => i !== exIdx);
-                                      setBlocks(newBlocks);
+                                      updateTemplateBlock(b => {
+                                        b.template[dayKey].exercises = b.template[dayKey].exercises.filter((_, i) => i !== exIdx);
+                                      });
                                     }}
                                     className="text-red-400 hover:bg-red-600/20 rounded p-0.5 shrink-0"
                                   >
@@ -4652,7 +4577,7 @@ const WorkoutTracker = () => {
                                   </button>
                                 </div>
 
-                                {/* Advanced fields — only shown when expanded */}
+                                {/* Advanced fields: only shown when expanded */}
                                 {isExpanded && (
                                   <div className="mb-3 space-y-2">
                                     <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
@@ -4662,9 +4587,8 @@ const WorkoutTracker = () => {
                                           type="text"
                                           value={exercise.sets}
                                           onChange={(e) => {
-                                            const newBlocks = [...blocks];
-                                            newBlocks[0].template[dayKey].exercises[exIdx].sets = e.target.value;
-                                            setBlocks(newBlocks);
+                                            const val = e.target.value;
+                                            updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].sets = val; });
                                           }}
                                           className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
                                           placeholder="3"
@@ -4676,9 +4600,8 @@ const WorkoutTracker = () => {
                                           type="text"
                                           value={exercise.reps}
                                           onChange={(e) => {
-                                            const newBlocks = [...blocks];
-                                            newBlocks[0].template[dayKey].exercises[exIdx].reps = e.target.value;
-                                            setBlocks(newBlocks);
+                                            const val = e.target.value;
+                                            updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].reps = val; });
                                           }}
                                           className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
                                           placeholder="8-12"
@@ -4690,9 +4613,8 @@ const WorkoutTracker = () => {
                                           type="text"
                                           value={exercise.technique || ''}
                                           onChange={(e) => {
-                                            const newBlocks = [...blocks];
-                                            newBlocks[0].template[dayKey].exercises[exIdx].technique = e.target.value;
-                                            setBlocks(newBlocks);
+                                            const val = e.target.value;
+                                            updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].technique = val; });
                                           }}
                                           className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
                                           placeholder="Failure"
@@ -4704,27 +4626,26 @@ const WorkoutTracker = () => {
                                           type="text"
                                           value={exercise.rest || ''}
                                           onChange={(e) => {
-                                            const newBlocks = [...blocks];
-                                            newBlocks[0].template[dayKey].exercises[exIdx].rest = e.target.value;
-                                            setBlocks(newBlocks);
+                                            const val = e.target.value;
+                                            updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].rest = val; });
                                           }}
                                           className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
                                           placeholder="2-3 min"
                                         />
                                       </div>
                                       <div>
-                                        <label className="text-xs text-gray-500 flex items-center gap-1" title="Percentage of Training Max — auto-fills weight when you open this workout">% of TM</label>
+                                        <label className="text-xs text-gray-500 flex items-center gap-1" title="Percentage of Training Max: auto-fills weight when you open this workout">% of TM</label>
                                         <input
                                           type="number"
                                           min="50"
                                           max="110"
-                                          placeholder="—"
+                                          placeholder="-"
                                           value={exercise.percentage || ''}
                                           onChange={(e) => {
-                                            const newBlocks = [...blocks];
                                             const val = e.target.value;
-                                            newBlocks[0].template[dayKey].exercises[exIdx].percentage = val ? parseInt(val) : undefined;
-                                            setBlocks(newBlocks);
+                                            updateTemplateBlock(b => {
+                                              b.template[dayKey].exercises[exIdx].percentage = val ? parseInt(val, 10) : undefined;
+                                            });
                                           }}
                                           className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
                                         />
@@ -4752,9 +4673,7 @@ const WorkoutTracker = () => {
                                                 <span className="text-xs text-purple-400/70">Similar TM: {fuzzyKey}</span>
                                                 <button
                                                   onClick={() => {
-                                                    const newBlocks = [...blocks];
-                                                    newBlocks[0].template[dayKey].exercises[exIdx].tmLink = fuzzyKey;
-                                                    setBlocks(newBlocks);
+                                                    updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].tmLink = fuzzyKey; });
                                                   }}
                                                   className="text-xs text-purple-400 hover:text-purple-300 underline"
                                                 >
@@ -4766,7 +4685,7 @@ const WorkoutTracker = () => {
                                           if (exercise.percentage && !tm) {
                                             return (
                                               <p className="text-xs text-amber-400 mt-1" title="Set Linked TM or log once so percentage weights can be calculated">
-                                                Needs Linked TM — no training max resolves for {exercise.percentage}%
+                                                Needs Linked TM: no training max resolves for {exercise.percentage}%
                                               </p>
                                             );
                                           }
@@ -4780,14 +4699,12 @@ const WorkoutTracker = () => {
                                         <select
                                           value={exercise.tmLink || ''}
                                           onChange={(e) => {
-                                            const newBlocks = [...blocks];
                                             const val = e.target.value;
-                                            newBlocks[0].template[dayKey].exercises[exIdx].tmLink = val || undefined;
-                                            setBlocks(newBlocks);
+                                            updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].tmLink = val || undefined; });
                                           }}
                                           className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm mt-1"
                                         >
-                                          <option value="">— match by name —</option>
+                                          <option value="">Match by name</option>
                                           {Object.keys(trainingMaxes).map(name => (
                                             <option key={name} value={name}>{name} ({trainingMaxes[name].trainingMax} lb)</option>
                                           ))}
@@ -4797,18 +4714,18 @@ const WorkoutTracker = () => {
                                   </div>
                                 )}
 
-                                {/* Weekly progression — always visible */}
+                                {/* Weekly progression: always visible */}
                                 <div className={isExpanded ? 'mt-3 pt-3 border-t border-gray-700/50' : ''}>
                                   <div className="flex items-center justify-between mb-1.5">
                                     <span className="text-xs text-gray-400">Weekly progression</span>
                                     <button
                                       onClick={() => {
-                                        const newBlocks = [...blocks];
-                                        const prog = newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression || [];
-                                        const nextWeek = prog.length > 0 ? Math.max(...prog.map(p => p.week)) + 1 : 1;
-                                        prog.push({ week: nextWeek, percentage: exercise.percentage || '', sets: exercise.sets || 3, reps: exercise.reps || '' });
-                                        newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression = [...prog];
-                                        setBlocks(newBlocks);
+                                        updateTemplateBlock(b => {
+                                          const target = b.template[dayKey].exercises[exIdx];
+                                          const prog = target.weeklyProgression || [];
+                                          const nextWeek = prog.length > 0 ? Math.max(...prog.map(p => p.week)) + 1 : 1;
+                                          target.weeklyProgression = [...prog, { week: nextWeek, percentage: exercise.percentage || '', sets: exercise.sets || 3, reps: exercise.reps || '' }];
+                                        });
                                       }}
                                       className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-0.5"
                                     >
@@ -4831,35 +4748,32 @@ const WorkoutTracker = () => {
                                       <input
                                         type="number"
                                         value={entry.percentage}
-                                        placeholder="—"
+                                        placeholder="-"
                                         inputMode="decimal"
                                         onChange={(e) => {
-                                          const newBlocks = [...blocks];
-                                          newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression[wIdx].percentage = e.target.value ? parseFloat(e.target.value) : '';
-                                          setBlocks(newBlocks);
+                                          const val = e.target.value ? parseFloat(e.target.value) : '';
+                                          updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].weeklyProgression[wIdx].percentage = val; });
                                         }}
                                         className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
                                       />
                                       <input
                                         type="text"
                                         value={entry.sets}
-                                        placeholder="—"
+                                        placeholder="-"
                                         inputMode="decimal"
                                         onChange={(e) => {
-                                          const newBlocks = [...blocks];
-                                          newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression[wIdx].sets = e.target.value;
-                                          setBlocks(newBlocks);
+                                          const val = e.target.value;
+                                          updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].weeklyProgression[wIdx].sets = val; });
                                         }}
                                         className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
                                       />
                                       <input
                                         type="text"
                                         value={entry.reps}
-                                        placeholder="—"
+                                        placeholder="-"
                                         onChange={(e) => {
-                                          const newBlocks = [...blocks];
-                                          newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression[wIdx].reps = e.target.value;
-                                          setBlocks(newBlocks);
+                                          const val = e.target.value;
+                                          updateTemplateBlock(b => { b.template[dayKey].exercises[exIdx].weeklyProgression[wIdx].reps = val; });
                                         }}
                                         className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
                                       />
@@ -4870,15 +4784,15 @@ const WorkoutTracker = () => {
                                           if (entry.percentage && !w) {
                                             return <span className="text-amber-400" title="Needs Linked TM">needs TM</span>;
                                           }
-                                          return <span className="text-purple-400">{w ? `${w} lb` : '—'}</span>;
+                                          return <span className="text-purple-400">{w ? `${w} lb` : '-'}</span>;
                                         })()}
                                       </span>
                                       <button
                                         onClick={() => {
-                                          const newBlocks = [...blocks];
-                                          newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression =
-                                            newBlocks[0].template[dayKey].exercises[exIdx].weeklyProgression.filter((_, i) => i !== wIdx);
-                                          setBlocks(newBlocks);
+                                          updateTemplateBlock(b => {
+                                            b.template[dayKey].exercises[exIdx].weeklyProgression =
+                                              b.template[dayKey].exercises[exIdx].weeklyProgression.filter((_, i) => i !== wIdx);
+                                          });
                                         }}
                                         className="text-red-400 hover:text-red-300"
                                       >
@@ -4896,11 +4810,11 @@ const WorkoutTracker = () => {
                         {/* Add Exercise */}
                         <button
                           onClick={() => {
-                            const newBlocks = [...blocks];
-                            const exList = newBlocks[0].template[dayKey].exercises;
-                            exList.push({ name: '', sets: '3', reps: '8-12', technique: '', rest: '2-3 min' });
-                            setBlocks(newBlocks);
-                            setExpandedTemplateItem(`${dayKey}-${exList.length - 1}`);
+                            const nextIdx = dayData.exercises.length;
+                            updateTemplateBlock(b => {
+                              b.template[dayKey].exercises.push({ name: '', sets: '3', reps: '8-12', technique: '', rest: '2-3 min' });
+                            });
+                            setExpandedTemplateItem(`${dayKey}-${nextIdx}`);
                           }}
                           className="mt-3 w-full py-2 px-3 bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm rounded-lg flex items-center justify-center gap-2"
                         >
@@ -4952,13 +4866,16 @@ const WorkoutTracker = () => {
               </button>
               <button
                 onClick={() => {
-                  if (window.confirm('Full reset? This will clear all workout logs, your template, and training maxes — but keep your personal records (PRs). This cannot be undone.')) {
+                  if (window.confirm('Full reset? This will clear all workout logs, your template, and training maxes: but keep your personal records (PRs). This cannot be undone.')) {
                     setBlocks([createEmptyBlock()]);
                     setWorkoutLogs({});
                     setTrainingMaxes({});
                     setCurrentBlock(1);
                     setBlockMetadata({});
                     setCurrentWeek(1);
+                    setSessionTimer(null);
+                    stopRestTimer();
+                    writeDraftsObject({});
                     try { localStorage.removeItem('current-week'); } catch { /* ignore */ }
                   }
                 }}
@@ -5003,7 +4920,7 @@ const WorkoutTracker = () => {
               </div>
 
               {/* Current cycle name only. Past-cycle browsing (the block chevrons and the
-                  read-only history banner) was removed deliberately — the app always shows the
+                  read-only history banner) was removed deliberately: the app always shows the
                   newest cycle. Old blocks' logs are NOT deleted: they stay in localStorage/Supabase
                   and in every export, and PRs still aggregate across all of them via
                   getAllExerciseHistory(). They're simply not navigable in the UI any more. */}
@@ -5018,6 +4935,9 @@ const WorkoutTracker = () => {
                 <h2 className="text-2xl font-bold text-gray-100">Week {currentWeek}</h2>
                 <div className="flex gap-2">
                   <button
+                    type="button"
+                    aria-label="Previous week"
+                    title="Previous week"
                     onClick={() => setCurrentWeek(Math.max(1, currentWeek - 1))}
                     className="p-2 rounded-lg hover:bg-gray-700 text-gray-300 disabled:opacity-50"
                     disabled={currentWeek === 1}
@@ -5027,10 +4947,10 @@ const WorkoutTracker = () => {
                   <span className="px-4 py-2 bg-gray-700 rounded-lg text-gray-300 font-medium">
                     Week {currentWeek}
                   </span>
-                  {/* Cap matches resolveStartWeek's, so every week the app can land on is a week
-                      you can navigate to. The old cap was the block length, which defaults to 4
-                      — that stranded anyone training a fifth week. */}
                   <button
+                    type="button"
+                    aria-label="Next week"
+                    title="Next week"
                     onClick={() => setCurrentWeek(currentWeek + 1)}
                     disabled={currentWeek >= Math.max(blocks[0]?.weeks || 4, nextUpSlot.week)}
                     className="p-2 rounded-lg hover:bg-gray-700 text-gray-300 disabled:opacity-30"
@@ -5052,7 +4972,7 @@ const WorkoutTracker = () => {
                   </span>
                 </div>
                 <p className="text-xs text-amber-200/70">
-                  These were autosaved as drafts but never logged — open one and press Save Workout to keep it.
+                  These were autosaved as drafts but never logged: open one and press Save Workout to keep it.
                 </p>
                 {uncommittedDrafts.slice(0, 5).map(d => (
                   <div key={d.key} className="flex items-center justify-between gap-2 p-2 bg-gray-900/40 rounded-lg flex-wrap">
@@ -5100,7 +5020,7 @@ const WorkoutTracker = () => {
                 const logKey = `block${currentBlock}-week${currentWeek}-${day}`;
                 const log = workoutLogs[logKey];
                 const isNextUp = !log && currentWeek === nextUpSlot.week && day === nextUpSlot.day;
-                // "Planned" is informational only — a plan is not a completed state, so isNextUp
+                // "Planned" is informational only: a plan is not a completed state, so isNextUp
                 // still wins the emerald ring/badge when both are true.
                 const isPlanned = !log && !!getPlan(currentBlock, currentWeek, day);
 
@@ -5131,7 +5051,7 @@ const WorkoutTracker = () => {
                           {isPlanned && (
                             <span
                               className="text-xs font-medium text-purple-300 bg-purple-900/40 border border-purple-700/50 px-2 py-0.5 rounded"
-                              title="Weights are planned for this day — open it to review or log it as a completed workout"
+                              title="Weights are planned for this day: open it to review or log it as a completed workout"
                             >
                               Planned
                             </span>
@@ -5237,7 +5157,7 @@ const WorkoutTracker = () => {
                 <div className="flex items-center gap-2">
                   <History className="w-4 h-4 text-blue-400" />
                   <span className="text-sm text-blue-300">
-                    Restored unsaved draft from {timeAgo(draftBanner.savedAt)} — press Save Workout to log it
+                    Restored unsaved draft from {timeAgo(draftBanner.savedAt)}: press Save Workout to log it
                   </span>
                 </div>
                 <button
@@ -5255,7 +5175,7 @@ const WorkoutTracker = () => {
               </div>
             )}
 
-            {/* Shown instead of draftBanner (mutually exclusive — a day loads a draft, a log, or
+            {/* Shown instead of draftBanner (mutually exclusive: a day loads a draft, a log, or
                 a plan, never more than one) when this day's exercises came from a saved plan. */}
             {planBanner && (
               <div className="flex items-center justify-between p-3 bg-purple-950/30 border border-purple-800/50 rounded-lg flex-wrap gap-2">
@@ -5294,24 +5214,37 @@ const WorkoutTracker = () => {
                       would otherwise silently file the workout under that old date. */}
                   {draftBanner && logDate && logDate !== todayLocalISO() && (
                     <p className="text-xs text-amber-400 mt-1.5">
-                      This draft is dated {formatDate(logDate)}, not today — change it above if that's wrong.
+                      This draft is dated {formatDate(logDate)}, not today: change it above if that's wrong.
                     </p>
                   )}
                 </div>
-                {sessionTimer && (() => {
+                {sessionTimer && sessionTimer.logKey === currentLogKey && (() => {
                   const isRecorded = sessionTimer.seeded && !sessionTimer.running;
+                  const isPaused = !sessionTimer.running;
+                  const clockState = sessionTimer.running
+                    ? 'running'
+                    : (sessionTimer.seeded ? 'recorded-paused' : 'paused');
                   return (
-                    <div>
-                      <label className="text-xs text-gray-400 block mb-2">
-                        {isRecorded ? 'Recorded time' : 'Session Time'}
-                      </label>
+                    <div data-session-clock-state={clockState}>
+                      <div className="flex items-center gap-2 mb-2">
+                        <label className="text-xs text-gray-400">
+                          {isRecorded ? 'Recorded time' : 'Session Time'}
+                        </label>
+                        {isPaused && (
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-gray-700 text-gray-300 border border-gray-600">
+                            Paused
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2">
                         <span
-                          className={`font-mono text-lg font-bold tabular-nums ${isRecorded ? 'text-gray-400' : 'text-emerald-400'}`}
+                          data-testid="session-clock-display"
+                          className={`font-mono text-lg font-bold tabular-nums ${isRecorded ? 'text-gray-400' : isPaused ? 'text-amber-300' : 'text-emerald-400'}`}
                         >
                           {formatSecondsToTime(Math.round(sessionElapsedMs / 1000))}
                         </span>
                         <button
+                          type="button"
                           onClick={pauseResumeSession}
                           className="px-2 py-1 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-lg"
                           title={sessionTimer.running ? 'Pause session timer' : 'Resume session timer'}
@@ -5319,9 +5252,11 @@ const WorkoutTracker = () => {
                           {sessionTimer.running ? 'Pause' : 'Resume'}
                         </button>
                         <button
+                          type="button"
                           onClick={resetSession}
                           className="p-1.5 hover:bg-gray-700 text-gray-400 rounded-lg transition-colors"
                           title="Reset session timer"
+                          aria-label="Reset session timer"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                         </button>
@@ -5343,29 +5278,7 @@ const WorkoutTracker = () => {
                 <button
                   onClick={() => {
                     const workout = getCurrentTemplate()[selectedDay];
-                    setExercises((workout?.exercises || []).map(ex => {
-                      const exType = ex.type || 'strength';
-                      const rx = prescriptionForWeek(ex, currentWeek);
-                      const tmLookup = ex.tmLink || ex.name;
-                      const pctWeight = (rx.pct && exType === 'strength') ? getPercentageWeight(tmLookup, rx.pct) : null;
-                      const targetReps = parseTargetReps(rx.reps);
-                      return {
-                        name: ex.name,
-                        type: exType,
-                        technique: ex.technique,
-                        templateTarget: rx.label,
-                        templatePercentage: rx.pct || null,
-                        templateReps: rx.reps || null,
-                        templateRest: ex.rest || null,
-                        tmLink: ex.tmLink || null,
-                        sets: Array(parseInt(rx.sets, 10) || 3).fill(null).map(() => ({
-                          weight: pctWeight ? String(pctWeight) : '',
-                          reps: targetReps,
-                          weightSource: pctWeight ? 'tm-pct' : 'manual'
-                        })),
-                        notes: ''
-                      };
-                    }));
+                    setExercises(buildExercisesFromTemplate(workout, currentWeek));
                     setPrefilled(false);
                   }}
                   className="text-xs text-purple-400 hover:text-purple-300 underline"
@@ -5385,21 +5298,22 @@ const WorkoutTracker = () => {
                     <div className="flex items-center gap-2">
                       <History className="w-4 h-4 text-blue-400" />
                       <span className="text-sm text-blue-300">
-                        Last week available — load Week {currentWeek - 1} sets?
+                        Last week available: load Week {currentWeek - 1} sets?
                       </span>
                     </div>
                     <button
                       onClick={() => {
                         setExercises(prevWeekLog.exercises.map(ex => {
                           const exType = ex.type || 'strength';
-                          const tmplEx = templateExercises.find(t => t.name === ex.name);
+                          const tmplEx = findTemplateExercise(templateExercises, ex.name);
+                          const rx = tmplEx ? prescriptionForWeek(tmplEx, currentWeek) : null;
                           return {
                             name: ex.name,
                             type: exType,
                             technique: ex.technique,
-                            templateTarget: tmplEx ? `${tmplEx.sets}×${tmplEx.reps}` : null,
-                            templatePercentage: tmplEx?.percentage || null,
-                            templateReps: tmplEx?.reps || null,
+                            templateTarget: rx?.label || null,
+                            templatePercentage: rx?.pct || null,
+                            templateReps: rx?.reps || null,
                             templateRest: tmplEx?.rest || null,
                             tmLink: tmplEx?.tmLink || null,
                             sets: ex.sets.map(s =>
@@ -5469,7 +5383,7 @@ const WorkoutTracker = () => {
                     }}
                     onDragEnd={() => { setDraggedExIdx(null); setDragOverExIdx(null); }}
                   >
-                    {/* Collapsed header row — always visible. Tap the name area to expand/collapse. */}
+                    {/* Collapsed header row: always visible. Tap the name area to expand/collapse. */}
                     <div className="flex items-center gap-1.5 p-3">
                       <GripVertical size={16} className="hidden md:block text-gray-500 cursor-grab flex-shrink-0" title="Drag to reorder" />
                       <div className="flex flex-col shrink-0 md:hidden">
@@ -5516,18 +5430,16 @@ const WorkoutTracker = () => {
                           type="text"
                           value={exercise.name}
                           onChange={(e) => {
-                            const newExercises = [...exercises];
-                            const oldName = newExercises[exIdx].name;
                             const nextName = e.target.value;
-                            if (oldName.trim().toLowerCase() !== nextName.trim().toLowerCase()) {
-                              newExercises[exIdx].notes = '';
-                            }
-                            newExercises[exIdx].name = nextName;
-                            setExercises(newExercises);
+                            updateExercise(exIdx, (ex) => {
+                              if (ex.name.trim().toLowerCase() !== nextName.trim().toLowerCase()) {
+                                ex.notes = '';
+                              }
+                              ex.name = nextName;
+                            });
 
-                            // Generate suggestions
-                            if (e.target.value.length >= 2) {
-                              const results = fuse.search(e.target.value).slice(0, 5);
+                            if (nextName.length >= 2) {
+                              const results = fuse.search(nextName).slice(0, 5);
                               setExerciseSuggestions(results.map(r => r.item));
                               setActiveSuggestionIndex(-1);
                             } else {
@@ -5547,13 +5459,13 @@ const WorkoutTracker = () => {
                               setActiveSuggestionIndex(prev => Math.max(prev - 1, -1));
                             } else if (e.key === 'Enter' && activeSuggestionIndex >= 0) {
                               e.preventDefault();
-                              const newExercises = [...exercises];
                               const pick = exerciseSuggestions[activeSuggestionIndex];
-                              if (exercise.name.trim().toLowerCase() !== pick.trim().toLowerCase()) {
-                                newExercises[exIdx].notes = '';
-                              }
-                              newExercises[exIdx].name = pick;
-                              setExercises(newExercises);
+                              updateExercise(exIdx, (ex) => {
+                                if (ex.name.trim().toLowerCase() !== pick.trim().toLowerCase()) {
+                                  ex.notes = '';
+                                }
+                                ex.name = pick;
+                              });
                               setExerciseSuggestions([]);
                             } else if (e.key === 'Escape') {
                               setExerciseSuggestions([]);
@@ -5573,12 +5485,12 @@ const WorkoutTracker = () => {
                                 key={suggestion}
                                 onMouseDown={(e) => {
                                   e.preventDefault();
-                                  const newExercises = [...exercises];
-                                  if (exercise.name.trim().toLowerCase() !== suggestion.trim().toLowerCase()) {
-                                    newExercises[exIdx].notes = '';
-                                  }
-                                  newExercises[exIdx].name = suggestion;
-                                  setExercises(newExercises);
+                                  updateExercise(exIdx, (ex) => {
+                                    if (ex.name.trim().toLowerCase() !== suggestion.trim().toLowerCase()) {
+                                      ex.notes = '';
+                                    }
+                                    ex.name = suggestion;
+                                  });
                                   setExerciseSuggestions([]);
                                 }}
                                 className={`w-full text-left px-3 py-2 text-gray-100 hover:bg-gray-700 ${
@@ -5596,20 +5508,20 @@ const WorkoutTracker = () => {
                       <button
                         onClick={() => {
                           if (previousSession && previousSession.sets) {
-                            const newExercises = [...exercises];
                             const prevType = previousSession.type || 'strength';
-                            newExercises[exIdx].type = prevType;
-                            newExercises[exIdx].sets = previousSession.sets.map(s =>
-                              prevType === 'cardio'
-                                ? { distance: s.distance || '', time: s.time || '', unit: s.unit || 'miles' }
-                                : prevType === 'tabata'
-                                  ? { rounds: s.rounds || '', workSeconds: s.workSeconds || '20', restSeconds: s.restSeconds || '10', calories: s.calories || '' }
-                                  : prevType === 'bodyweight'
-                                    ? { reps: s.reps || '', holdTime: s.holdTime || '' }
-                                    : { weight: s.weight || '', reps: s.reps || '' }
-                            );
-                            newExercises[exIdx].notes = previousSession.notes || '';
-                            setExercises(newExercises);
+                            updateExercise(exIdx, (ex) => {
+                              ex.type = prevType;
+                              ex.sets = previousSession.sets.map(s =>
+                                prevType === 'cardio'
+                                  ? { distance: s.distance || '', time: s.time || '', unit: s.unit || 'miles' }
+                                  : prevType === 'tabata'
+                                    ? { rounds: s.rounds || '', workSeconds: s.workSeconds || '20', restSeconds: s.restSeconds || '10', calories: s.calories || '' }
+                                    : prevType === 'bodyweight'
+                                      ? { reps: s.reps || '', holdTime: s.holdTime || '' }
+                                      : { weight: s.weight || '', reps: s.reps || '' }
+                              );
+                              ex.notes = previousSession.notes || '';
+                            });
                           }
                         }}
                         disabled={!previousSession}
@@ -5638,7 +5550,7 @@ const WorkoutTracker = () => {
                       </button>
                     </div>
 
-                    {/* Similar-exercise warning — flags likely duplicate variations (e.g. "DB Bench" vs "Dumbbell Bench Press") */}
+                    {/* Similar-exercise warning: flags likely duplicate variations (e.g. "DB Bench" vs "Dumbbell Bench Press") */}
                     {(() => {
                       if (!exercise.name || exercise.name.trim().length < 3) return null;
                       const candidates = allKnownExerciseNames.filter(
@@ -5649,16 +5561,16 @@ const WorkoutTracker = () => {
                       return (
                         <div className="mb-2 flex items-center gap-2 flex-wrap p-2 bg-amber-900/30 border border-amber-700/50 rounded-lg text-xs">
                           <span className="text-amber-300">
-                            Similar to existing <span className="font-semibold">"{similar.name}"</span> — same exercise?
+                            Similar to existing <span className="font-semibold">"{similar.name}"</span>: same exercise?
                           </span>
                           <button
                             onClick={() => {
-                              const newExercises = [...exercises];
-                              if (exercise.name.trim().toLowerCase() !== similar.name.trim().toLowerCase()) {
-                                newExercises[exIdx].notes = '';
-                              }
-                              newExercises[exIdx].name = similar.name;
-                              setExercises(newExercises);
+                              updateExercise(exIdx, (ex) => {
+                                if (ex.name.trim().toLowerCase() !== similar.name.trim().toLowerCase()) {
+                                  ex.notes = '';
+                                }
+                                ex.name = similar.name;
+                              });
                               setExerciseSuggestions([]);
                             }}
                             className="px-2 py-0.5 bg-amber-600 hover:bg-amber-500 text-white rounded font-medium"
@@ -5687,21 +5599,19 @@ const WorkoutTracker = () => {
                             onClick={() => {
                               if (isActive) return;
                               if (setsHaveData(exercise.sets, currentType)) {
-                                const newExercises = [...exercises];
-                                newExercises[exIdx].pendingTypeChange = key;
-                                setExercises(newExercises);
+                                updateExercise(exIdx, (ex) => { ex.pendingTypeChange = key; });
                               } else {
-                                const newExercises = [...exercises];
-                                newExercises[exIdx].type = key;
-                                newExercises[exIdx].pendingTypeChange = null;
-                                newExercises[exIdx].sets = key === 'cardio'
-                                  ? [{ distance: '', time: '', unit: 'miles' }]
-                                  : key === 'tabata'
-                                    ? [{ rounds: '', workSeconds: '20', restSeconds: '10', calories: '' }]
-                                    : key === 'bodyweight'
-                                      ? [{ reps: '', holdTime: '' }]
-                                      : [{ weight: '', reps: '' }];
-                                setExercises(newExercises);
+                                updateExercise(exIdx, (ex) => {
+                                  ex.type = key;
+                                  ex.pendingTypeChange = null;
+                                  ex.sets = key === 'cardio'
+                                    ? [{ distance: '', time: '', unit: 'miles' }]
+                                    : key === 'tabata'
+                                      ? [{ rounds: '', workSeconds: '20', restSeconds: '10', calories: '' }]
+                                      : key === 'bodyweight'
+                                        ? [{ reps: '', holdTime: '' }]
+                                        : [{ weight: '', reps: '' }];
+                                });
                               }
                             }}
                             className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${isActive ? activeClass : 'bg-gray-600 text-gray-300 hover:bg-gray-500'}`}
@@ -5719,17 +5629,17 @@ const WorkoutTracker = () => {
                           <button
                             onClick={() => {
                               const newType = exercise.pendingTypeChange;
-                              const newExercises = [...exercises];
-                              newExercises[exIdx].type = newType;
-                              newExercises[exIdx].pendingTypeChange = null;
-                              newExercises[exIdx].sets = newType === 'cardio'
-                                ? [{ distance: '', time: '', unit: 'miles' }]
-                                : newType === 'tabata'
-                                  ? [{ rounds: '', workSeconds: '20', restSeconds: '10', calories: '' }]
-                                  : newType === 'bodyweight'
-                                    ? [{ reps: '', holdTime: '' }]
-                                    : [{ weight: '', reps: '' }];
-                              setExercises(newExercises);
+                              updateExercise(exIdx, (ex) => {
+                                ex.type = newType;
+                                ex.pendingTypeChange = null;
+                                ex.sets = newType === 'cardio'
+                                  ? [{ distance: '', time: '', unit: 'miles' }]
+                                  : newType === 'tabata'
+                                    ? [{ rounds: '', workSeconds: '20', restSeconds: '10', calories: '' }]
+                                    : newType === 'bodyweight'
+                                      ? [{ reps: '', holdTime: '' }]
+                                      : [{ weight: '', reps: '' }];
+                              });
                             }}
                             className="text-xs px-2 py-1 bg-orange-700 hover:bg-orange-600 text-white rounded-lg"
                           >
@@ -5737,9 +5647,7 @@ const WorkoutTracker = () => {
                           </button>
                           <button
                             onClick={() => {
-                              const newExercises = [...exercises];
-                              newExercises[exIdx].pendingTypeChange = null;
-                              setExercises(newExercises);
+                              updateExercise(exIdx, (ex) => { ex.pendingTypeChange = null; });
                             }}
                             className="text-xs px-2 py-1 bg-gray-600 hover:bg-gray-500 text-gray-300 rounded-lg"
                           >
@@ -5790,16 +5698,12 @@ const WorkoutTracker = () => {
                       {exercise.sets.map((set, setIdx) => {
                         const exerciseType = exercise.type || 'strength';
                         const comparison = exerciseType === 'strength' ? compareSetToPrevious(set, previousSession?.sets, setIdx) : null;
-                        // Warmup toggle + RPE picker — shared sub-line control for strength/bodyweight sets.
+                        // Warmup toggle + RPE picker: shared sub-line control for strength/bodyweight sets.
                         const warmupRpeControls = (
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                const newExercises = [...exercises];
-                                newExercises[exIdx].sets[setIdx].warmup = !newExercises[exIdx].sets[setIdx].warmup;
-                                setExercises(newExercises);
-                              }}
+                              onClick={() => updateExerciseSet(exIdx, setIdx, (s) => { s.warmup = !s.warmup; })}
                               className={`text-[10px] font-semibold px-1.5 py-0.5 rounded transition-colors ${set.warmup ? 'text-amber-300 bg-amber-900/30' : 'text-gray-500 bg-gray-800 hover:bg-gray-700'}`}
                               title="Mark as warmup set (excluded from volume and PRs)"
                             >
@@ -5808,9 +5712,8 @@ const WorkoutTracker = () => {
                             <select
                               value={set.rpe || ''}
                               onChange={(e) => {
-                                const newExercises = [...exercises];
-                                newExercises[exIdx].sets[setIdx].rpe = e.target.value;
-                                setExercises(newExercises);
+                                const val = e.target.value;
+                                updateExerciseSet(exIdx, setIdx, (s) => { s.rpe = val; });
                               }}
                               className={`text-[10px] rounded px-1 py-0.5 border-0 ${set.rpe ? 'text-purple-300 bg-purple-900/30' : 'text-gray-500 bg-gray-800'}`}
                               title="RPE (rate of perceived exertion)"
@@ -5839,11 +5742,7 @@ const WorkoutTracker = () => {
                                 </button>
                                 <NumberField
                                   value={set.distance || ''}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].distance = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.distance = v; })}
                                   step={0.1}
                                   placeholder="Dist"
                                   ariaLabel={`Entry ${setIdx + 1} distance`}
@@ -5851,9 +5750,8 @@ const WorkoutTracker = () => {
                                 <select
                                   value={set.unit || 'miles'}
                                   onChange={(e) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].unit = e.target.value;
-                                    setExercises(newExercises);
+                                    const val = e.target.value;
+                                    updateExerciseSet(exIdx, setIdx, (s) => { s.unit = val; });
                                   }}
                                   className="h-11 px-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm min-w-0"
                                 >
@@ -5866,19 +5764,14 @@ const WorkoutTracker = () => {
                                   placeholder="MM:SS"
                                   value={set.time || ''}
                                   onChange={(e) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].time = e.target.value;
-                                    setExercises(newExercises);
+                                    const val = e.target.value;
+                                    updateExerciseSet(exIdx, setIdx, (s) => { s.time = val; });
                                   }}
                                   className="h-11 px-2 min-w-0 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-center"
                                 />
                                 {exercise.sets.length > 1 ? (
                                   <button
-                                    onClick={() => {
-                                      const newExercises = [...exercises];
-                                      newExercises[exIdx].sets = newExercises[exIdx].sets.filter((_, idx) => idx !== setIdx);
-                                      setExercises(newExercises);
-                                    }}
+                                    onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                     className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                     title="Remove entry"
                                   >
@@ -5924,33 +5817,21 @@ const WorkoutTracker = () => {
                                 </button>
                                 <NumberField
                                   value={set.reps || ''}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].reps = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.reps = v; })}
                                   step={1}
                                   placeholder="Reps"
                                   ariaLabel={`Set ${setIdx + 1} reps`}
                                 />
                                 <NumberField
                                   value={set.holdTime || ''}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].holdTime = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.holdTime = v; })}
                                   step={5}
                                   placeholder="Hold"
                                   ariaLabel={`Set ${setIdx + 1} hold time in seconds`}
                                 />
                                 {exercise.sets.length > 1 ? (
                                   <button
-                                    onClick={() => {
-                                      const newExercises = [...exercises];
-                                      newExercises[exIdx].sets = newExercises[exIdx].sets.filter((_, idx) => idx !== setIdx);
-                                      setExercises(newExercises);
-                                    }}
+                                    onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                     className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                     title="Remove set"
                                   >
@@ -5998,22 +5879,14 @@ const WorkoutTracker = () => {
                                 </button>
                                 <NumberField
                                   value={set.rounds || ''}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].rounds = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.rounds = v; })}
                                   step={1}
                                   placeholder="Rounds"
                                   ariaLabel={`Set ${setIdx + 1} rounds`}
                                 />
                                 {exercise.sets.length > 1 ? (
                                   <button
-                                    onClick={() => {
-                                      const newExercises = [...exercises];
-                                      newExercises[exIdx].sets = newExercises[exIdx].sets.filter((_, idx) => idx !== setIdx);
-                                      setExercises(newExercises);
-                                    }}
+                                    onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                     className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                     title="Remove set"
                                   >
@@ -6024,33 +5897,21 @@ const WorkoutTracker = () => {
                               <div className="grid grid-cols-3 gap-2 pl-11">
                                 <NumberField
                                   value={set.workSeconds || '20'}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].workSeconds = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.workSeconds = v; })}
                                   step={5}
                                   placeholder="Work(s)"
                                   ariaLabel={`Set ${setIdx + 1} work seconds`}
                                 />
                                 <NumberField
                                   value={set.restSeconds || '10'}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].restSeconds = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.restSeconds = v; })}
                                   step={5}
                                   placeholder="Rest(s)"
                                   ariaLabel={`Set ${setIdx + 1} rest seconds`}
                                 />
                                 <NumberField
                                   value={set.calories || ''}
-                                  onChange={(v) => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets[setIdx].calories = v;
-                                    setExercises(newExercises);
-                                  }}
+                                  onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.calories = v; })}
                                   step={10}
                                   placeholder="Cal"
                                   ariaLabel={`Set ${setIdx + 1} calories`}
@@ -6081,9 +5942,7 @@ const WorkoutTracker = () => {
 
                         // Strength input fields
                         const lookupKey = exercise.tmLink || exercise.name;
-                        const nameLower = lookupKey?.toLowerCase().trim();
-                        const tmData = trainingMaxes[lookupKey] ||
-                          Object.entries(trainingMaxes).find(([k]) => k.toLowerCase().trim() === nameLower)?.[1];
+                        const tmData = lookupTrainingMax(lookupKey);
                         const tmBase = tmData?.trainingMax;
                         const wNum = parseFloat(set.weight);
                         const pctOfTM = (tmBase && wNum) ? (wNum / tmBase * 100).toFixed(1).replace(/\.0$/, '') : null;
@@ -6101,35 +5960,25 @@ const WorkoutTracker = () => {
                               </button>
                               <NumberField
                                 value={set.weight || ''}
-                                onChange={(v) => {
-                                  const newExercises = [...exercises];
-                                  newExercises[exIdx].sets[setIdx].weight = v;
-                                  newExercises[exIdx].sets[setIdx].weightSource = 'manual';
-                                  delete newExercises[exIdx].sets[setIdx].tmPct;
-                                  setExercises(newExercises);
-                                }}
+                                onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => {
+                                  s.weight = v;
+                                  s.weightSource = 'manual';
+                                  delete s.tmPct;
+                                })}
                                 step={5}
                                 placeholder="Weight"
                                 ariaLabel={`Set ${setIdx + 1} weight`}
                               />
                               <NumberField
                                 value={set.reps || ''}
-                                onChange={(v) => {
-                                  const newExercises = [...exercises];
-                                  newExercises[exIdx].sets[setIdx].reps = v;
-                                  setExercises(newExercises);
-                                }}
+                                onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.reps = v; })}
                                 step={1}
                                 placeholder="Reps"
                                 ariaLabel={`Set ${setIdx + 1} reps`}
                               />
                               {exercise.sets.length > 1 ? (
                                 <button
-                                  onClick={() => {
-                                    const newExercises = [...exercises];
-                                    newExercises[exIdx].sets = newExercises[exIdx].sets.filter((_, idx) => idx !== setIdx);
-                                    setExercises(newExercises);
-                                  }}
+                                  onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                   className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                   title="Remove set"
                                 >
@@ -6137,7 +5986,7 @@ const WorkoutTracker = () => {
                                 </button>
                               ) : <span />}
                             </div>
-                            {/* Sub-line: always rendered — it carries the warmup toggle and RPE picker,
+                            {/* Sub-line: always rendered: it carries the warmup toggle and RPE picker,
                                 alongside the optional %TM badge and comparison text. */}
                             <div className="grid grid-cols-[2.25rem_1fr_1fr_2rem] gap-2">
                                 <span />
@@ -6174,34 +6023,26 @@ const WorkoutTracker = () => {
                       })}
                       <button
                         onClick={() => {
-                          const newExercises = [...exercises];
-                          const exerciseType = exercise.type || 'strength';
-                          const lastSet = exercise.sets[exercise.sets.length - 1];
-
-                          if (exerciseType === 'bodyweight') {
-                            newExercises[exIdx].sets.push({
-                              reps: '',
-                              holdTime: ''
-                            });
-                          } else if (exerciseType === 'cardio') {
-                            newExercises[exIdx].sets.push({
-                              distance: '',
-                              time: '',
-                              unit: lastSet?.unit || 'miles'
-                            });
-                          } else if (exerciseType === 'tabata') {
-                            newExercises[exIdx].sets.push({
-                              rounds: '',
-                              workSeconds: lastSet?.workSeconds || '20',
-                              restSeconds: lastSet?.restSeconds || '10'
-                            });
-                          } else {
-                            newExercises[exIdx].sets.push({
-                              weight: lastSet?.weight || '',
-                              reps: lastSet?.reps || parseTargetReps(exercise.templateReps) || ''
-                            });
-                          }
-                          setExercises(newExercises);
+                          updateExercise(exIdx, (ex) => {
+                            const exerciseType = ex.type || 'strength';
+                            const lastSet = ex.sets[ex.sets.length - 1];
+                            if (exerciseType === 'bodyweight') {
+                              ex.sets.push({ reps: '', holdTime: '' });
+                            } else if (exerciseType === 'cardio') {
+                              ex.sets.push({ distance: '', time: '', unit: lastSet?.unit || 'miles' });
+                            } else if (exerciseType === 'tabata') {
+                              ex.sets.push({
+                                rounds: '',
+                                workSeconds: lastSet?.workSeconds || '20',
+                                restSeconds: lastSet?.restSeconds || '10'
+                              });
+                            } else {
+                              ex.sets.push({
+                                weight: lastSet?.weight || '',
+                                reps: lastSet?.reps || parseTargetReps(ex.templateReps) || ''
+                              });
+                            }
+                          });
                         }}
                         className="w-full py-2.5 px-3 bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm rounded-lg transition-colors flex items-center justify-center gap-2"
                       >
@@ -6215,8 +6056,8 @@ const WorkoutTracker = () => {
                       const exerciseType = exercise.type || 'strength';
 
                       if (exerciseType === 'bodyweight') {
-                        const totalReps = exercise.sets.reduce((sum, s) => sum + (parseInt(s.reps) || 0), 0);
-                        const maxHold = Math.max(...exercise.sets.map(s => parseInt(s.holdTime) || 0));
+                        const totalReps = exercise.sets.reduce((sum, s) => sum + (parseInt(s.reps, 10) || 0), 0);
+                        const maxHold = Math.max(0, ...exercise.sets.map(s => parseInt(s.holdTime, 10) || 0));
 
                         if (totalReps > 0 || maxHold > 0) {
                           return (
@@ -6343,15 +6184,12 @@ const WorkoutTracker = () => {
                         autoFocus={exercise._notesOpen && !exercise.notes}
                         value={exercise.notes || ''}
                         onChange={(e) => {
-                          const newExercises = [...exercises];
-                          newExercises[exIdx].notes = e.target.value;
-                          setExercises(newExercises);
+                          const val = e.target.value;
+                          updateExercise(exIdx, (ex) => { ex.notes = val; });
                         }}
                         onBlur={() => {
                           if (!exercise.notes) {
-                            const newExercises = [...exercises];
-                            newExercises[exIdx]._notesOpen = false;
-                            setExercises(newExercises);
+                            updateExercise(exIdx, (ex) => { ex._notesOpen = false; });
                           }
                         }}
                         className="w-full mt-3 px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-sm text-gray-100"
@@ -6359,11 +6197,7 @@ const WorkoutTracker = () => {
                       />
                     ) : (
                       <button
-                        onClick={() => {
-                          const newExercises = [...exercises];
-                          newExercises[exIdx]._notesOpen = true;
-                          setExercises(newExercises);
-                        }}
+                        onClick={() => updateExercise(exIdx, (ex) => { ex._notesOpen = true; })}
                         className="mt-3 text-xs text-gray-500 hover:text-gray-300 transition-colors"
                       >
                         + Add note
@@ -6393,7 +6227,7 @@ const WorkoutTracker = () => {
               </button>
             </div>
 
-            {/* Idle "start a rest timer manually" control — only shown when no timer is running.
+            {/* Idle "start a rest timer manually" control: only shown when no timer is running.
                 A running timer renders inline under the set row that started it (or, if that
                 row isn't the expanded card, as a chip in the sticky action bar below) instead of
                 a full-width bar here (see restTimer effects above). */}
@@ -6429,7 +6263,7 @@ const WorkoutTracker = () => {
               </div>
             )}
 
-            {/* Sticky action bar — keeps Save reachable without hunting past a long exercise list. */}
+            {/* Sticky action bar: keeps Save reachable without hunting past a long exercise list. */}
             <div className="sticky bottom-0 -mx-4 md:-mx-6 px-4 md:px-6 py-3 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-center gap-3" style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}>
             <div className="flex flex-col text-[10px] sm:text-xs text-gray-500 shrink-0 min-w-0 leading-tight">
               <span>
@@ -6443,13 +6277,13 @@ const WorkoutTracker = () => {
                   it as "already saved" is exactly how a finished session goes unlogged. */}
               <span
                 className="truncate max-w-[7rem] sm:max-w-none text-amber-500/80"
-                title="Autosaved draft — the workout isn't logged until you press Save Workout"
+                title="Autosaved draft: the workout isn't logged until you press Save Workout"
               >
                 {draftSaving ? 'Saving draft…' : draftSavedAt ? `Draft · ${timeAgo(draftSavedAt)}` : ''}
               </span>
             </div>
             {/* Fallback chip: only needed when the inline bar under the owning set row (see the
-                four set-row branches above) isn't on screen — either the timer belongs to a
+                four set-row branches above) isn't on screen: either the timer belongs to a
                 different (collapsed) exercise card than the one currently expanded, or it was
                 started manually via the idle control above (setIdx null, never anchored to a
                 visible row). When restTimer.exIdx === expandedExIdx with a real setIdx, the
@@ -6472,10 +6306,10 @@ const WorkoutTracker = () => {
             )}
             {/* Always rendered. This used to be wrapped in `isViewingCurrentBlock &&`, which meant
                 that whenever currentBlock ran ahead of every block with data the button silently
-                vanished — and since saving is the only way to give a block data, the state was a
+                vanished: and since saving is the only way to give a block data, the state was a
                 permanent deadlock. Past cycles aren't browsable any more (v2.8), so the gate had
                 nothing left to protect. It's disabled-with-a-reason instead of absent.
-                isPlanningDay flips the primary action to Save Plan — a future day being set up
+                isPlanningDay flips the primary action to Save Plan: a future day being set up
                 ahead of time must not be one Save Workout press away from hijacking Next up, the
                 week, PRs and TM suggestions. A secondary link still reaches whichever action isn't
                 primary, since a day can legitimately be either (e.g. skipping ahead and actually
@@ -6486,7 +6320,7 @@ const WorkoutTracker = () => {
                   <button
                     onClick={handleSavePlan}
                     disabled={!hasSaveableExercise}
-                    title={hasSaveableExercise ? "Save these planned exercises — doesn't count as a workout" : 'Add an exercise before saving'}
+                    title={hasSaveableExercise ? "Save these planned exercises: doesn't count as a workout" : 'Add an exercise before saving'}
                     className="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700 flex items-center justify-center gap-2 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed"
                   >
                     <Save className="w-5 h-5" />
@@ -6512,7 +6346,7 @@ const WorkoutTracker = () => {
                     <Save className="w-5 h-5" />
                     Save Workout
                   </button>
-                  {/* Only offered while the day has no saved log — once it's a real workout, saving
+                  {/* Only offered while the day has no saved log: once it's a real workout, saving
                       it as a plan on top would be meaningless. */}
                   {!workoutLogs[currentLogKey] && (
                     <button
@@ -6534,7 +6368,7 @@ const WorkoutTracker = () => {
         )}
       </div>
 
-      {/* Save outcome. Success auto-clears; an error stays until dismissed — a failed save is
+      {/* Save outcome. Success auto-clears; an error stays until dismissed: a failed save is
           exactly the case where a toast that disappears would leave the user thinking it worked. */}
       {importNotice && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md" data-testid="import-notice">
@@ -6583,15 +6417,15 @@ const WorkoutTracker = () => {
         </div>
       )}
 
-      {/* Exit-guard modal — shown from the log view's X when there are unsaved edits */}
+      {/* Exit-guard modal: shown from the log view's X when there are unsaved edits */}
       {showExitConfirm && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-6">
           <div className="bg-gray-800 rounded-lg border border-gray-700 p-6 max-w-sm w-full">
             <ModalHeader title="Unsaved changes" onClose={() => setShowExitConfirm(false)} />
             <p className="text-sm text-gray-300 mb-5">
               {isPlanningDay
-                ? "You've set up exercises for a day you haven't trained yet. Your draft is autosaved, so it's safe to leave — but Save Plan is what keeps these weights for when you get there. A plan doesn't count as a workout."
-                : "You have edits that haven't been saved as a workout yet. Your draft is autosaved, so it's safe to leave — but Save Workout is what actually logs it for PRs and progress."}
+                ? "You've set up exercises for a day you haven't trained yet. Your draft is autosaved, so it's safe to leave: but Save Plan is what keeps these weights for when you get there. A plan doesn't count as a workout."
+                : "You have edits that haven't been saved as a workout yet. Your draft is autosaved, so it's safe to leave: but Save Workout is what actually logs it for PRs and progress."}
             </p>
             <div className="flex flex-col gap-2">
               {isPlanningDay ? (
@@ -6616,7 +6450,7 @@ const WorkoutTracker = () => {
                   setView('calendar');
                 }}
                 className="w-full py-2.5 px-4 bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg font-medium"
-                title="The draft stays saved — you can reopen this day to pick up where you left off"
+                title="The draft stays saved: you can reopen this day to pick up where you left off"
               >
                 Leave (keep draft)
               </button>
@@ -6674,7 +6508,7 @@ const WorkoutTracker = () => {
                         </p>
                       </>
                     )}
-                    {pr.type === 'maxReps' && (
+                    {pr.type === 'maxReps' && pr.weight != null && (
                       <>
                         <p className="font-medium">Most Reps at {Math.floor(pr.weight)} lb!</p>
                         <p className="text-gray-400">
@@ -6794,7 +6628,7 @@ const WorkoutTracker = () => {
         </div>
       )}
 
-      {/* Training Max Suggestions Modal — shown after saving; user confirms which TMs to apply */}
+      {/* Training Max Suggestions Modal: shown after saving; user confirms which TMs to apply */}
       {showTMSuggestModal && tmSuggestions.length > 0 && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-6">
           <div className="bg-gray-800 rounded-lg border-2 border-purple-500 p-6 max-w-lg w-full">
@@ -6961,7 +6795,7 @@ const WorkoutTracker = () => {
 
             {rolloverUntrained > 0 && (
               <p className="text-xs text-gray-500 mb-4">
-                {rolloverUntrained} training max{rolloverUntrained === 1 ? "" : "es"} left unchanged &mdash; nothing logged this cycle.
+                {rolloverUntrained} training max{rolloverUntrained === 1 ? "" : "es"} left unchanged: nothing logged this cycle.
               </p>
             )}
 
@@ -7075,20 +6909,27 @@ const WorkoutTracker = () => {
                     className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
                   />
                 </div>
-                <div className="text-right">
-                  {tmModalCalcWeight && tmModalCalcReps && parseInt(tmModalCalcReps) > 0 && (
-                    <div className="text-purple-300 text-sm font-semibold mb-1">
-                      {calculateEstimated1RM(tmModalCalcWeight, tmModalCalcReps)} lb
+                {(() => {
+                  const calcE1RM = calculateEstimated1RM(tmModalCalcWeight, tmModalCalcReps);
+                  const repsNum = parseInt(tmModalCalcReps, 10);
+                  return (
+                    <div className="text-right">
+                      {tmModalCalcWeight && tmModalCalcReps && repsNum > 0 && (
+                        <div className={`text-sm font-semibold mb-1 ${calcE1RM > 0 ? 'text-purple-300' : 'text-amber-400 text-xs'}`}>
+                          {calcE1RM > 0 ? `${calcE1RM} lb` : '1-12 reps only'}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={calcE1RM <= 0}
+                        onClick={() => setTmModalTrueRM(String(calcE1RM))}
+                        className="text-xs px-3 py-2 bg-purple-700/40 hover:bg-purple-700/60 disabled:opacity-40 disabled:cursor-not-allowed text-purple-300 rounded-lg border border-purple-700/50 whitespace-nowrap"
+                      >
+                        Use as 1RM
+                      </button>
                     </div>
-                  )}
-                  <button
-                    disabled={!tmModalCalcWeight || !tmModalCalcReps || parseInt(tmModalCalcReps) <= 0}
-                    onClick={() => setTmModalTrueRM(String(calculateEstimated1RM(tmModalCalcWeight, tmModalCalcReps)))}
-                    className="text-xs px-3 py-2 bg-purple-700/40 hover:bg-purple-700/60 disabled:opacity-40 disabled:cursor-not-allowed text-purple-300 rounded-lg border border-purple-700/50 whitespace-nowrap"
-                  >
-                    Use as 1RM
-                  </button>
-                </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -7137,9 +6978,10 @@ const WorkoutTracker = () => {
                 Cancel
               </button>
               <button
-                disabled={!tmModalTrueRM || parseFloat(tmModalTrueRM) <= 0}
+                type="button"
+                disabled={!tmModalExercise.trim() || !tmModalTrueRM || parseFloat(tmModalTrueRM) <= 0}
                 onClick={() => {
-                  saveTrainingMax(tmModalExercise, tmModalTrueRM, tmModalPercent);
+                  saveTrainingMax(tmModalExercise.trim(), tmModalTrueRM, tmModalPercent);
                   setShowTMModal(false);
                 }}
                 className="flex-1 px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium"

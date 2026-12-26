@@ -1,4 +1,4 @@
-/** Synthetic localStorage fixtures — never real user data. */
+/** Synthetic localStorage fixtures, never real user data. */
 
 export const BASE_BLOCK = {
   id: 1,
@@ -59,7 +59,7 @@ export function storageWithSavedMonday() {
   };
 }
 
-/** Trained Squat + TM + template % waves — for New Cycle rollover modal. */
+/** Trained Squat + TM + template % waves for New Cycle rollover modal. */
 export function storageRolloverModalFixture() {
   return {
     'onboarding-complete': 'true',
