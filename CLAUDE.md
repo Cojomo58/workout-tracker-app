@@ -20,20 +20,22 @@ workout-tracker-app/
 ├── docs/diagrams/         # Standalone SVG architecture and workout flow diagrams
 ├── public/                # Web manifest and PWA icons
 ├── src/
-│   ├── App.jsx            # Main shell (state, sync, log view, draft flush, memoized lookups)
+│   ├── App.jsx            # Main shell (state, sync, draft flush, memoized lookups, ErrorBoundary + lazy routes)
 │   ├── components/
 │   │   ├── CalendarView.jsx  # Calendar tab (cycle header, week nav, uncommitted drafts, day cards)
+│   │   ├── LogView.jsx       # Eager-loaded Log tab (offline-safe at the gym; accordion, set grids, timers, Save/Plan bar)
 │   │   ├── TemplateView.jsx  # Lazy-loaded Template editor tab (block settings, waves, backup/reset)
 │   │   ├── ProgressView.jsx  # Lazy-loaded Progress tab (Recharts, Fuse.js search, TM & cleanup)
 │   │   ├── WorkoutModals.jsx # Exit, PR, TM suggestion, rollover, TM, auth, import, onboarding modals
 │   │   └── SharedUI.jsx      # SyncStatusChip, ExerciseTypeBadge, ModalHeader, AuthFeedback, NumberField, RestTimerBar, SessionClockDisplay, DraftStatusLabel
+│   ├── storage.js         # localStorage helpers (week mirror, monotonic sync-pending tokens, drafts, chunk error detection)
 │   ├── prEngine.js        # Unified PR engine (cross-unit cardio), history, progression, volume, pace, TM lookup, date/time formatters
 │   ├── workoutPure.js     # Pure training-max, prescription, session clock, date/slot helpers, previous-session map, metadata cascades, similarity helpers
 │   ├── prefillWeek.js     # Pure new-week set prefill rules
 │   ├── backupImport.js    # Pure backup v2.1 validation and export payload builder
 │   ├── starterTemplates.js # ALL_DAYS, DAY_LABELS, createEmptyBlock, STARTER_TEMPLATES
 │   ├── syncStatus.js      # Pure sync-status chip state machine
-│   ├── ErrorBoundary.jsx  # Top-level crash fallback
+│   ├── ErrorBoundary.jsx  # Top-level and lazy-route crash/chunk-load recovery fallback
 │   ├── supabaseClient.js  # Optional Supabase client singleton
 │   ├── main.jsx           # React entry point
 │   └── index.css          # @import "tailwindcss" + @theme block (custom colors/animations)
@@ -392,8 +394,8 @@ npm install       # Install dependencies
 npm run dev       # Start dev server (localhost:5173)
 npm run build     # Production build
 npm run preview   # Preview production build
-npm run check:pure # All 7 pure unit suites
-npm run verify:round2 # Round 2 pure + Playwright E2E
+npm run check:pure # All 9 pure unit suites (including check:round4)
+npm run verify:round4 # Round 4 pure + Playwright E2E
 npm run verify:rls # Anon-key RLS check (needs VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY)
 ```
 
@@ -404,7 +406,7 @@ npm run verify:rls # Anon-key RLS check (needs VITE_SUPABASE_URL and VITE_SUPABA
 - Supabase env vars injected during CI build via GitHub repository variables
 
 ## Notes
-- UI lives in App.jsx plus lazy-loaded src/components/ProgressView.jsx and src/components/SharedUI.jsx. Pure helpers live in src/prEngine.js, src/workoutPure.js, src/prefillWeek.js, src/backupImport.js, src/starterTemplates.js, and src/syncStatus.js. Supabase client is src/supabaseClient.js.
+- UI lives in App.jsx plus CalendarView.jsx, LogView.jsx (eager so offline logging always works), WorkoutModals.jsx, SharedUI.jsx, and lazy-loaded TemplateView.jsx and ProgressView.jsx (wrapped in ErrorBoundary for offline chunk-load recovery). Pure helpers live in src/storage.js, src/prEngine.js, src/workoutPure.js, src/prefillWeek.js, src/backupImport.js, src/starterTemplates.js, and src/syncStatus.js. Supabase client is src/supabaseClient.js.
 - Cloud sync via Supabase when logged in, localStorage-only guest mode when not
 - Export/import works regardless of login state (reads from React state); export version 2.1 (unchanged)
 - "Full Reset (Keep PRs)" button in template editor: clears logs, template, metrics, training maxes, resets block to 1: preserves personalRecords
