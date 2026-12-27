@@ -34,7 +34,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
     "fuse.js": "^7.5.0",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "recharts": "^3.7.0"
