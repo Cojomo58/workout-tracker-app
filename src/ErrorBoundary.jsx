@@ -19,10 +19,11 @@ class ErrorBoundary extends React.Component {
   }
 
   handleRetry = () => {
-    this.setState({ hasError: false, error: null });
     if (typeof this.props.onReset === 'function') {
       this.props.onReset();
+      return;
     }
+    this.setState({ hasError: false, error: null });
   };
 
   render() {

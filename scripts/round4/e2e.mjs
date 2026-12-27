@@ -2,7 +2,7 @@
  * Browser verification for Round 4 deep cleanup, modularization, and hardening:
  * - Lazy-loaded LogView opens, logs a cardio meters entry, displays /m summary & pace
  * - ProgressView displays /m cardio PR and history units (no hardcoded /mi)
- * - ErrorBoundary catches lazy chunk-load failure for ProgressView and recovers via Try again
+ * - ErrorBoundary catches lazy chunk-load failure for ProgressView and TemplateView, and Try again reloads the chunk
  * - Escape key dismisses PRCelebration modal and returns to Calendar
  * - Corrupt personal-records / training-maxes in localStorage do not crash boot
  * - Zero page errors throughout (outside intentional chunk-abort test)
@@ -119,7 +119,7 @@ export async function runE2E() {
       await ctx.close();
     }
 
-    // 3. ErrorBoundary catches lazy chunk-load failure & recovers on Try again
+    // 3. ErrorBoundary catches lazy chunk-load failure and Try again refetches the chunk
     {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
       const page = await ctx.newPage();
@@ -128,10 +128,12 @@ export async function runE2E() {
         Object.entries(s).forEach(([k, v]) => localStorage.setItem(k, v));
       }, seeded);
 
-      let failOnce = true;
-      await page.route('**/components/ProgressView.jsx*', (route) => {
-        if (failOnce) {
-          failOnce = false;
+      const failOnce = { ProgressView: true, TemplateView: true };
+      await page.route(/ProgressView|TemplateView/, (route) => {
+        const url = route.request().url();
+        const key = url.includes('TemplateView') ? 'TemplateView' : 'ProgressView';
+        if (failOnce[key]) {
+          failOnce[key] = false;
           route.abort('failed');
         } else {
           route.continue();
@@ -146,9 +148,34 @@ export async function runE2E() {
       add('ErrorBoundary shows offline chunk fallback for ProgressView', sawOfflineCopy, fallbackText.split('\n')[0]);
 
       await page.getByRole('button', { name: 'Try again' }).click();
-      // Switching away or reloading when ESM failed fetch is cached per browser; verify button stays functional & UI doesn't white-screen.
-      const stillAlive = await page.getByText('Workout Tracker').isVisible();
-      add('ErrorBoundary Try again keeps app shell intact', stillAlive, `shellVisible=${stillAlive}`);
+      const progressRecovered = await page.getByRole('heading', { name: 'Progress Tracker' })
+        .waitFor({ state: 'visible', timeout: 8000 })
+        .then(() => true)
+        .catch(() => false);
+      const progressFallbackGone = !(await page.getByTestId('chunk-error-fallback').isVisible().catch(() => false));
+      add(
+        'ErrorBoundary Try again reloads ProgressView after a chunk miss',
+        progressRecovered && progressFallbackGone,
+        `progressRecovered=${progressRecovered}, fallbackGone=${progressFallbackGone}`
+      );
+
+      await page.getByRole('button', { name: 'Template' }).click();
+      await page.getByTestId('chunk-error-fallback').waitFor({ state: 'visible', timeout: 8000 });
+      const templateFallback = await page.getByTestId('chunk-error-fallback').innerText();
+      const sawTemplateCopy = /could not load template editor/i.test(templateFallback);
+      add('ErrorBoundary shows offline chunk fallback for TemplateView', sawTemplateCopy, templateFallback.split('\n')[0]);
+
+      await page.getByRole('button', { name: 'Try again' }).click();
+      const templateRecovered = await page.getByRole('heading', { name: 'Edit Workout Template' })
+        .waitFor({ state: 'visible', timeout: 8000 })
+        .then(() => true)
+        .catch(() => false);
+      const templateFallbackGone = !(await page.getByTestId('chunk-error-fallback').isVisible().catch(() => false));
+      add(
+        'ErrorBoundary Try again reloads TemplateView after a chunk miss',
+        templateRecovered && templateFallbackGone,
+        `templateRecovered=${templateRecovered}, fallbackGone=${templateFallbackGone}`
+      );
       await ctx.close();
     }
   } finally {
