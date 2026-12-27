@@ -3,6 +3,7 @@ import { TrendingUp, Calendar, X, Settings, LogIn, LogOut, Check, RefreshCw } fr
 import Fuse from 'fuse.js';
 import { supabase } from './supabaseClient';
 import ErrorBoundary, { isChunkLoadError } from './ErrorBoundary.jsx';
+import { useRetryableLazy } from './retryableLazy.js';
 import { isOfflineSyncError, syncChipStatus, syncMarkerFor } from './syncStatus.js';
 import { findTemplateExercise, setsForNewWeek } from './prefillWeek.js';
 import {
@@ -86,8 +87,8 @@ import {
 } from './components/WorkoutModals.jsx';
 
 // Lazy-load secondary tabs so Recharts and the Template editor stay out of the initial mobile bundle.
-const ProgressView = React.lazy(() => import('./components/ProgressView.jsx'));
-const TemplateView = React.lazy(() => import('./components/TemplateView.jsx'));
+const loadProgressView = () => import('./components/ProgressView.jsx');
+const loadTemplateView = () => import('./components/TemplateView.jsx');
 
 const getNextUpSlot = (blockNum, logs, template = {}) =>
   getNextUpSlotPure(blockNum, logs, template, ALL_DAYS);
@@ -137,6 +138,8 @@ const snapshotTrainingMaxes = (tmMap) =>
   }, {});
 
 const WorkoutTracker = () => {
+  const { LazyComponent: ProgressView, retry: retryProgressView, attempt: progressAttempt } = useRetryableLazy(loadProgressView);
+  const { LazyComponent: TemplateView, retry: retryTemplateView, attempt: templateAttempt } = useRetryableLazy(loadTemplateView);
   const [view, setView] = useState('calendar');
   const [currentBlock, setCurrentBlock] = useState(1);
   const [currentWeek, setCurrentWeek] = useState(1);
@@ -2560,7 +2563,7 @@ const WorkoutTracker = () => {
         ) : (
         <>
         {view === 'progress' && (
-          <ErrorBoundary compact label="Progress charts">
+          <ErrorBoundary key={progressAttempt} compact label="Progress charts" onReset={retryProgressView}>
             <Suspense fallback={(
               <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
                 <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" aria-hidden="true" />
@@ -2623,7 +2626,7 @@ const WorkoutTracker = () => {
 
         {/* Template Editor View */}
         {view === 'template' && (
-          <ErrorBoundary compact label="Template editor">
+          <ErrorBoundary key={templateAttempt} compact label="Template editor" onReset={retryTemplateView}>
             <Suspense fallback={(
               <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
                 <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" aria-hidden="true" />
