@@ -32,7 +32,7 @@
     "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets && npm run check:backup-import && npm run check:sync-status && npm run check:round2 && npm run check:round3 && npm run check:round4"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.120.1",
+    "@supabase/supabase-js": "^2.121.0",
     "fuse.js": "^7.5.0",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
