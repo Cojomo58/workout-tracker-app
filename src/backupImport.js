@@ -249,6 +249,7 @@ function validatePersonalRecords(prs) {
   if (badKey(prs)) return 'Invalid backup: personalRecords contains a key that cannot be imported.';
   for (const [name, pr] of Object.entries(prs)) {
     if (!isPlainObject(pr)) return `Invalid backup: personal record "${name}" must be an object.`;
+    if (badKey(pr)) return `Invalid backup: personal record "${name}" contains a key that cannot be imported.`;
   }
   return null;
 }

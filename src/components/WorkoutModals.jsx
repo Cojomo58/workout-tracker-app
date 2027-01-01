@@ -33,6 +33,7 @@ export function ExitConfirmModal({
         <div className="flex flex-col gap-2">
           {isPlanningDay ? (
             <button
+              type="button"
               onClick={onSavePlan}
               className="w-full py-2.5 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium"
             >
@@ -40,6 +41,7 @@ export function ExitConfirmModal({
             </button>
           ) : (
             <button
+              type="button"
               onClick={onClose}
               className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium"
             >
@@ -47,6 +49,7 @@ export function ExitConfirmModal({
             </button>
           )}
           <button
+            type="button"
             onClick={onLeaveKeepDraft}
             className="w-full py-2.5 px-4 bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg font-medium"
             title="The draft stays saved: you can reopen this day to pick up where you left off"
@@ -54,6 +57,7 @@ export function ExitConfirmModal({
             Leave (keep draft)
           </button>
           <button
+            type="button"
             onClick={onDiscardDraft}
             className="w-full py-2.5 px-4 bg-red-600/20 hover:bg-red-600/30 text-red-400 rounded-lg font-medium"
           >
@@ -108,7 +112,7 @@ export function PRCelebrationModal({
                     </p>
                   </>
                 )}
-                {pr.type === 'maxReps' && pr.weight != null && (
+                {pr.type === 'maxReps' && pr.weight != null && pr.weight > 0 && (
                   <>
                     <p className="font-medium">Most Reps at {Math.floor(pr.weight)} lb!</p>
                     <p className="text-gray-400">
@@ -130,6 +134,7 @@ export function PRCelebrationModal({
                       </p>
                     ) : (
                       <button
+                        type="button"
                         onClick={() => onSavePRAsTM(pr, idx)}
                         className="mt-2 text-xs text-purple-400 hover:text-purple-300 underline"
                       >
@@ -142,8 +147,8 @@ export function PRCelebrationModal({
                   <>
                     <p className="font-medium">Longest Distance!</p>
                     <p className="text-gray-400">
-                      {pr.value} {pr.unit || 'miles'} in {pr.time}
-                      {pr.previous > 0 && ` (previous: ${pr.previous} ${pr.previousUnit || pr.unit || 'miles'})`}
+                      {pr.value} {paceUnitLabel(pr.unit)} in {pr.time}
+                      {pr.previous > 0 && ` (previous: ${pr.previous} ${paceUnitLabel(pr.previousUnit || pr.unit)})`}
                     </p>
                   </>
                 )}
@@ -165,7 +170,7 @@ export function PRCelebrationModal({
                     </p>
                   </>
                 )}
-                {pr.type === 'maxReps' && !pr.weight && (
+                {pr.type === 'maxReps' && (pr.weight == null || pr.weight === 0) && (
                   <>
                     <p className="font-medium">Most Reps!</p>
                     <p className="text-gray-400">
@@ -207,6 +212,7 @@ export function PRCelebrationModal({
         </div>
 
         <button
+          type="button"
           onClick={onContinue}
           className="w-full bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-bold py-3 rounded-lg transition-colors"
         >
@@ -270,12 +276,14 @@ export function TMSuggestionsModal({
 
         <div className="flex gap-3">
           <button
+            type="button"
             onClick={onSkip}
             className="flex-1 bg-gray-700 hover:bg-gray-600 text-gray-200 font-medium py-3 rounded-lg transition-colors"
           >
             Not now
           </button>
           <button
+            type="button"
             onClick={onApply}
             className="flex-1 bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 rounded-lg transition-colors"
           >
@@ -390,6 +398,7 @@ export function CycleRolloverModal({
 
         <div className="flex gap-3">
           <button
+            type="button"
             onClick={onSkip}
             className="flex-1 bg-gray-700 hover:bg-gray-600 text-gray-200 font-medium py-3 rounded-lg transition-colors"
             title="Start the new cycle without changing any training max"
@@ -397,6 +406,7 @@ export function CycleRolloverModal({
             Skip
           </button>
           <button
+            type="button"
             onClick={onApply}
             className="flex-1 bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 rounded-lg transition-colors"
           >
@@ -427,6 +437,10 @@ export function TrainingMaxModal({
 }) {
   const calcE1RM = estimate1RM(tmModalCalcWeight, tmModalCalcReps);
   const repsNum = parseInt(tmModalCalcReps, 10);
+  const trueRMNum = parseFloat(tmModalTrueRM);
+  const pct = parseFloat(tmModalPercent);
+  const pctValid = Number.isFinite(pct) && pct > 0 && pct <= 100;
+  const trueRMValid = Number.isFinite(trueRMNum) && trueRMNum > 0;
 
   return (
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[60] p-4">
@@ -457,6 +471,7 @@ export function TrainingMaxModal({
                     {matches.map((n) => (
                       <button
                         key={n}
+                        type="button"
                         onMouseDown={(e) => {
                           e.preventDefault();
                           setTmModalExercise(n);
@@ -549,7 +564,7 @@ export function TrainingMaxModal({
               className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
             />
           </div>
-          {tmModalTrueRM && parseFloat(tmModalTrueRM) > 0 && (
+          {trueRMValid && pctValid && (
             <div className="bg-purple-900/20 border border-purple-700/40 rounded-lg p-3 text-center">
               <p className="text-xs text-gray-400 mb-1">Training Max</p>
               <p className="text-2xl font-bold text-purple-300">
@@ -564,6 +579,7 @@ export function TrainingMaxModal({
 
         <div className="flex gap-3">
           <button
+            type="button"
             onClick={onClose}
             className="flex-1 px-4 py-2 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg text-sm"
           >
@@ -571,7 +587,7 @@ export function TrainingMaxModal({
           </button>
           <button
             type="button"
-            disabled={!tmModalExercise.trim() || !tmModalTrueRM || parseFloat(tmModalTrueRM) <= 0}
+            disabled={!tmModalExercise.trim() || !trueRMValid || !pctValid}
             onClick={onSave}
             className="flex-1 px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium"
           >
@@ -849,6 +865,7 @@ export function OnboardingModal({
           {STARTER_TEMPLATES.map((preset) => (
             <button
               key={preset.key}
+              type="button"
               onClick={() => onSelectPreset(preset)}
               className="w-full text-left p-4 bg-gray-900/50 hover:bg-gray-700 border border-gray-700 rounded-lg transition-colors"
             >
@@ -858,6 +875,7 @@ export function OnboardingModal({
           ))}
 
           <button
+            type="button"
             onClick={onBuildOwn}
             className="w-full text-left p-4 bg-gray-900/50 hover:bg-gray-700 border border-gray-700 rounded-lg transition-colors"
           >

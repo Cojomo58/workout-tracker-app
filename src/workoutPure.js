@@ -5,11 +5,14 @@ export const deriveTrainingMax = (true1RM, pct) =>
 
 export const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts = {}) => {
   const { recordHistory = true, historySource = 'manual' } = opts;
-  const existing = prevMap[exerciseName];
-  const prevHistory = existing?.history || [];
   const newTrue = parseFloat(true1RM);
   const newPct = parseFloat(pct);
-  const newTM = deriveTrainingMax(true1RM, pct);
+  if (!Number.isFinite(newTrue) || newTrue <= 0 || !Number.isFinite(newPct) || newPct <= 0) {
+    return prevMap;
+  }
+  const existing = prevMap[exerciseName];
+  const prevHistory = existing?.history || [];
+  const newTM = deriveTrainingMax(newTrue, newPct);
   const sameNumbers = !!existing
     && Number(existing.true1RM) === newTrue
     && Number(existing.trainingMaxPercent) === newPct
@@ -26,13 +29,13 @@ export const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts
       date: existing.lastUpdated || today,
       source: historySource
     };
+    const last = prevHistory[prevHistory.length - 1];
+    const priorLogged = last
+      && Number(last.true1RM) === Number(prior.true1RM)
+      && Number(last.trainingMax) === Number(prior.trainingMax)
+      && last.date === prior.date;
+    const withPrior = priorLogged ? prevHistory : [...prevHistory, prior];
     if (historySource === 'manual') {
-      const last = prevHistory[prevHistory.length - 1];
-      const priorLogged = last
-        && Number(last.true1RM) === Number(prior.true1RM)
-        && Number(last.trainingMax) === Number(prior.trainingMax)
-        && last.date === prior.date;
-      const withPrior = priorLogged ? prevHistory : [...prevHistory, prior];
       newHistory = [...withPrior, {
         true1RM: newTrue,
         trainingMax: newTM,
@@ -40,7 +43,7 @@ export const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts
         source: 'manual'
       }];
     } else {
-      newHistory = [...prevHistory, prior];
+      newHistory = withPrior;
     }
   }
 
@@ -185,10 +188,18 @@ export function sessionClockAction({ isAhead, hasSavedLog, draftHasCompletedSets
   return 'start';
 }
 
-// Parse a template rest string like "2-3 min", "90 sec", or "45s" into seconds.
+// Parse a template rest string like "2-3 min", "1 min 30 sec", "90 sec", or "45s" into seconds.
 export function parseRestSeconds(restStr) {
   if (!restStr) return null;
   const s = String(restStr).toLowerCase().trim();
+  const compound = s.match(/(\d+(?:\.\d+)?)\s*m(?:in(?:s|utes?)?)?\s*,?\s*(\d+(?:\.\d+)?)\s*s(?:ec(?:s|onds?)?)?\b/);
+  if (compound) {
+    const mins = parseFloat(compound[1]);
+    const secs = parseFloat(compound[2]);
+    if (Number.isFinite(mins) && Number.isFinite(secs) && (mins > 0 || secs > 0)) {
+      return Math.round(mins * 60 + secs);
+    }
+  }
   const match = s.match(/(\d+(?:\.\d+)?)/);
   if (!match) return null;
   const num = parseFloat(match[1]);
@@ -205,8 +216,13 @@ export function parseLocalDate(dateStr) {
   const part = dateStr.split('T')[0];
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(part);
   if (!m) return null;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return Number.isNaN(d.getTime()) ? null : d;
+  const y = Number(m[1]);
+  const mIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(y, mIdx, day);
+  if (Number.isNaN(d.getTime())) return null;
+  if (d.getFullYear() !== y || d.getMonth() !== mIdx || d.getDate() !== day) return null;
+  return d;
 }
 
 export function highestBlockNumber(logs, blockMetadata) {
@@ -333,13 +349,45 @@ const LOWER_BODY_KEYWORDS = new Set([
 export const cycleIncrementFor = (name) =>
   normalizeExerciseTokens(name).some(t => LOWER_BODY_KEYWORDS.has(t)) ? 10 : 5;
 
-// Estimate 1RM via Epley formula: 1RM = weight × (1 + reps/30).
+// Estimate 1RM via Epley formula: 1RM = weight x (1 + reps/30).
 // Returns 0 if reps > E1RM_MAX_REPS (formula unreliable at high reps) or inputs invalid.
 export const estimate1RM = (weight, reps) => {
-  if (!weight || !reps || reps < 1) return 0;
-  if (reps > E1RM_MAX_REPS) return 0;
-  return Math.round(parseFloat(weight) * (1 + parseFloat(reps) / 30));
+  const w = parseFloat(weight);
+  const r = parseFloat(reps);
+  if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(r) || r < 1 || r > E1RM_MAX_REPS) {
+    return 0;
+  }
+  if (r === 1) return Math.round(w);
+  return Math.round(w * (1 + r / 30));
 };
+
+const STANDARD_BARBELL_PLATES = [45, 35, 25, 10, 5, 2.5];
+const MAX_BARBELL_LOAD = 2000;
+
+// Decompose a total barbell load into plates per side for a standard bar.
+export function calculateBarbellPlates(weight, barWeight = 45) {
+  const w = parseFloat(weight);
+  const bar = parseFloat(barWeight);
+  if (!Number.isFinite(w) || !Number.isFinite(bar) || bar <= 0 || w < bar || w > MAX_BARBELL_LOAD) return null;
+  if (w === bar) {
+    return { barWeight: bar, perSide: [], remainder: 0, barOnly: true };
+  }
+  let rem = Math.round(((w - bar) / 2) * 1000) / 1000;
+  const perSide = [];
+  for (const plate of STANDARD_BARBELL_PLATES) {
+    const count = Math.floor((rem + 1e-9) / plate);
+    if (count > 0) {
+      for (let i = 0; i < count; i += 1) perSide.push(plate);
+      rem = Math.round((rem - count * plate) * 1000) / 1000;
+    }
+  }
+  return {
+    barWeight: bar,
+    perSide,
+    remainder: Math.round(rem * 100) / 100,
+    barOnly: false,
+  };
+}
 
 // Fuzzy matching alone says "Bench Press" ~ "Dumbbell Bench Press" (Jaccard 0.67). Fine for a
 // suggestion the user confirms, wrong for a silent write: a barbell 1RM would raise the dumbbell TM.
@@ -358,8 +406,8 @@ export const buildAutoTrainingMaxes = (logs, tmMap, today) => {
   // Best e1RM per spelling, plus how often it was logged so the most-used spelling claims the key.
   const groups = {};
   Object.values(logs || {}).forEach(log => {
-    (log.exercises || []).forEach(ex => {
-      if ((ex.type || 'strength') !== 'strength' || !ex.name) return;
+    (log?.exercises || []).forEach(ex => {
+      if (!ex || (ex.type || 'strength') !== 'strength' || !ex.name) return;
       const k = ex.name.toLowerCase().trim();
       if (!k) return;
       if (!groups[k]) groups[k] = { name: ex.name.trim(), tmLink: null, sessions: 0, best: 0 };
@@ -442,7 +490,8 @@ export const earliestDateForBlock = (logs, blockNum) => Object.entries(logs || {
 
 // Training slot immediately after the most recently saved workout in a cycle.
 export const getNextUpSlot = (blockNum, logs, template = {}, allDays = VALID_DAYS) => {
-  const planned = allDays.filter((d) => template[d]?.exercises?.length > 0);
+  const tpl = template || {};
+  const planned = allDays.filter((d) => tpl[d]?.exercises?.length > 0);
   const search = planned.length > 0 ? planned : allDays;
   const hasLog = (w, d) => !!logs?.[`block${blockNum}-week${w}-${d}`];
   const pattern = new RegExp(`^block${blockNum}-week(\\d+)-(\\w+)$`);

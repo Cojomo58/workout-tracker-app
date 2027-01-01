@@ -98,13 +98,15 @@
   100% { background-color: transparent; }
 }
 
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+@layer base {
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+      'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 
 @layer utilities {
@@ -157,5 +159,18 @@ body {
 
   .custom-scrollbar::-webkit-scrollbar-thumb:hover {
     background: rgba(156, 163, 175, 0.7);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pr-glow,
+  .timer-warning,
+  .animate-pr-pulse,
+  .animate-timer-pulse,
+  .animate-shimmer,
+  .animate-pulse,
+  .animate-bounce,
+  .animate-ping {
+    animation: none;
   }
 }

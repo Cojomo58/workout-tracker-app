@@ -66,14 +66,15 @@ export function SyncStatusChip({ status, detail, onRetry }) {
 }
 
 export function ExerciseTypeBadge({ type }) {
+  const label = type || 'strength';
   const styles = {
     cardio: 'bg-blue-900/50 text-blue-400',
     tabata: 'bg-orange-900/50 text-orange-400',
     bodyweight: 'bg-violet-900/50 text-violet-400',
   };
   return (
-    <span className={`text-xs px-2 py-0.5 rounded ${styles[type] ?? 'bg-emerald-900/50 text-emerald-400'}`}>
-      {type}
+    <span className={`text-xs px-2 py-0.5 rounded ${styles[label] ?? 'bg-emerald-900/50 text-emerald-400'}`}>
+      {label}
     </span>
   );
 }
@@ -247,9 +248,20 @@ export function RestTimerBar({
 
   useEffect(() => {
     if (!running || !endsAt) return undefined;
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
+    if (Date.now() >= endsAt) return undefined;
+    const id = setInterval(() => {
+      setTick((t) => t + 1);
+      if (Date.now() >= endsAt) {
+        clearInterval(id);
+      }
+    }, 1000);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') setTick((t) => t + 1);
+      if (document.visibilityState === 'visible') {
+        setTick((t) => t + 1);
+        if (Date.now() >= endsAt) {
+          clearInterval(id);
+        }
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
