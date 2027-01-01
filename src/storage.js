@@ -86,6 +86,47 @@ export const writeDraftsSafe = (drafts) => {
   }
 };
 
+const isPlainObj = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+
+// Returns true when a Supabase user_data row contains any real user data (logs, template
+// exercises or named days, training maxes, PRs, or block metadata beyond an empty default).
+export const hasNonEmptyCloudData = (data) => {
+  if (!isPlainObj(data)) return false;
+
+  if (isPlainObj(data.workout_logs) && Object.keys(data.workout_logs).length > 0) return true;
+
+  if (Array.isArray(data.blocks)) {
+    const hasTemplateContent = data.blocks.some((block) =>
+      isPlainObj(block?.template) && Object.values(block.template).some((day) =>
+        isPlainObj(day) && (
+          (Array.isArray(day.exercises) && day.exercises.length > 0) ||
+          (typeof day.name === 'string' && day.name.trim().length > 0)
+        )
+      )
+    );
+    if (hasTemplateContent) return true;
+  }
+
+  if (isPlainObj(data.training_maxes) && Object.keys(data.training_maxes).length > 0) return true;
+  if (isPlainObj(data.personal_records) && Object.keys(data.personal_records).length > 0) return true;
+
+  if (isPlainObj(data.block_metadata)) {
+    const hasNonDefaultMeta = Object.entries(data.block_metadata).some(([key, meta]) => {
+      if (!isPlainObj(meta)) return false;
+      if (key !== '1') return true;
+      const name = typeof meta.name === 'string' ? meta.name.trim() : '';
+      const hasCustomName = name.length > 0 && name !== 'Block 1' && name !== 'Cycle 1';
+      const hasPlans = isPlainObj(meta.plans) && Object.keys(meta.plans).length > 0;
+      const hasSnapshot = isPlainObj(meta.trainingMaxSnapshot) && Object.keys(meta.trainingMaxSnapshot).length > 0;
+      const advancedWeek = Number(meta.currentWeek) > 1;
+      return hasCustomName || hasPlans || hasSnapshot || advancedWeek;
+    });
+    if (hasNonDefaultMeta) return true;
+  }
+
+  return false;
+};
+
 // Detects dynamic ES module chunk-load failures (offline at the gym, stale deploy hash, etc.)
 export function isChunkLoadError(error) {
   const msg = String(error?.message || error || '');

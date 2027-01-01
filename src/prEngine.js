@@ -109,7 +109,21 @@ export function resolveTMKey(name, tmLink, tmKeys) {
 // Single source of truth for PR evaluation across live checking, save folding, and full migration.
 function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, exerciseType = 'strength') {
   const nextPRs = { ...(currentPRs || {}) };
-  const detected = [];
+  const detectedByType = new Map();
+  const recordPR = (entry) => {
+    if (entry.type === 'maxReps' && exerciseType === 'strength') {
+      const prev = detectedByType.get('maxReps');
+      if (
+        !prev
+        || entry.value > prev.value
+        || (entry.value === prev.value && (entry.weight || 0) > (prev.weight || 0))
+      ) {
+        detectedByType.set('maxReps', entry);
+      }
+      return;
+    }
+    detectedByType.set(entry.type, entry);
+  };
   const list = Array.isArray(sets) ? sets : [];
 
   if (exerciseType === 'cardio') {
@@ -127,7 +141,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
         ? distanceToMiles(nextPRs.maxDistance.value, nextPRs.maxDistance.unit || 'miles')
         : 0;
       if (!nextPRs.maxDistance || normalizedMiles > prevMaxMiles) {
-        detected.push({
+        recordPR({
           type: 'maxDistance',
           exerciseName,
           value: distance,
@@ -148,7 +162,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
       if (!nextPRs.fastestPace || paceSecondsPerMile < prevFastestPerMile) {
         const displayValue = calculatePace(timeSeconds, distance);
         const prevUnit = currentPRs?.fastestPace?.unit || unit;
-        detected.push({
+        recordPR({
           type: 'fastestPace',
           exerciseName,
           value: paceSeconds,
@@ -164,7 +178,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
       }
 
       if (!nextPRs.longestDuration || timeSeconds > nextPRs.longestDuration.value) {
-        detected.push({
+        recordPR({
           type: 'longestDuration',
           exerciseName,
           value: timeSeconds,
@@ -177,7 +191,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
         nextPRs.longestDuration = { value: timeSeconds, displayValue: set.time, distance, unit, date: logDate, logKey };
       }
     });
-    return { nextPRs, detected };
+    return { nextPRs, detected: Array.from(detectedByType.values()) };
   }
 
   if (exerciseType === 'tabata') {
@@ -188,7 +202,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
       if (!nextPRs.mostRounds || rounds > nextPRs.mostRounds.value) {
         const workSeconds = set.workSeconds || 20;
         const restSeconds = set.restSeconds || 10;
-        detected.push({
+        recordPR({
           type: 'mostRounds',
           exerciseName,
           value: rounds,
@@ -203,7 +217,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
 
     const completedSets = list.filter((s) => parseInt(s?.rounds, 10) > 0).length;
     if (completedSets > 0 && (!nextPRs.mostSets || completedSets > nextPRs.mostSets.value)) {
-      detected.push({
+      recordPR({
         type: 'mostSets',
         exerciseName,
         value: completedSets,
@@ -212,16 +226,16 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
       });
       nextPRs.mostSets = { value: completedSets, date: logDate, logKey };
     }
-    return { nextPRs, detected };
+    return { nextPRs, detected: Array.from(detectedByType.values()) };
   }
 
   if (exerciseType === 'bodyweight') {
     list.forEach((set) => {
       const reps = parseInt(set?.reps, 10);
-      const holdTime = parseInt(set?.holdTime, 10);
+      const holdTime = parseTimeToSeconds(set?.holdTime);
 
       if (reps > 0 && (!nextPRs.maxReps || reps > nextPRs.maxReps.value)) {
-        detected.push({
+        recordPR({
           type: 'maxReps',
           exerciseName,
           value: reps,
@@ -232,7 +246,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
       }
 
       if (holdTime > 0 && (!nextPRs.longestHold || holdTime > nextPRs.longestHold.value)) {
-        detected.push({
+        recordPR({
           type: 'longestHold',
           exerciseName,
           value: holdTime,
@@ -242,7 +256,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
         nextPRs.longestHold = { value: holdTime, date: logDate, logKey };
       }
     });
-    return { nextPRs, detected };
+    return { nextPRs, detected: Array.from(detectedByType.values()) };
   }
 
   // Strength
@@ -255,7 +269,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
     const estimated1RM = estimate1RM(weight, reps);
 
     if (!nextPRs.maxWeight || weight > nextPRs.maxWeight.value) {
-      detected.push({
+      recordPR({
         type: 'maxWeight',
         exerciseName,
         value: weight,
@@ -267,7 +281,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
     }
 
     if (!nextPRs.maxVolume || volume > nextPRs.maxVolume.value) {
-      detected.push({
+      recordPR({
         type: 'maxVolume',
         exerciseName,
         value: volume,
@@ -281,7 +295,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
 
     const maxRepsKey = `maxRepsAt${roundToNearest2_5(weight)}`;
     if (!nextPRs[maxRepsKey] || reps > nextPRs[maxRepsKey].reps) {
-      detected.push({
+      recordPR({
         type: 'maxReps',
         exerciseName,
         value: reps,
@@ -293,7 +307,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
     }
 
     if (estimated1RM > 0 && (!nextPRs.estimated1RM || estimated1RM > nextPRs.estimated1RM.value)) {
-      detected.push({
+      recordPR({
         type: 'estimated1RM',
         exerciseName,
         value: estimated1RM,
@@ -306,7 +320,7 @@ function evaluateExercisePRs(currentPRs, exerciseName, sets, logDate, logKey, ex
     }
   });
 
-  return { nextPRs, detected };
+  return { nextPRs, detected: Array.from(detectedByType.values()) };
 }
 
 export function checkPRsForExercise(personalRecords, exerciseName, sets, logDate, exerciseType = 'strength') {
@@ -322,7 +336,13 @@ export function computePRsForExercise(basePRs, exerciseName, sets, logDate, logK
 
 export function migrateHistoricalPRs(logs) {
   let migratedPRs = {};
-  Object.entries(logs || {}).forEach(([logKey, log]) => {
+  const entries = Object.entries(logs || {}).sort(([keyA, logA], [keyB, logB]) => {
+    const ta = parseLocalDate(logA?.date)?.getTime() || 0;
+    const tb = parseLocalDate(logB?.date)?.getTime() || 0;
+    if (ta !== tb) return ta - tb;
+    return keyA.localeCompare(keyB);
+  });
+  entries.forEach(([logKey, log]) => {
     if (!log?.exercises || !log?.date) return;
     log.exercises.forEach((exercise) => {
       if (!exercise?.name || !Array.isArray(exercise.sets)) return;
@@ -369,6 +389,16 @@ export function getAllExerciseHistoryFromLogs(workoutLogs, exerciseName, exclude
 
 export function getExerciseProgressionDataFromLogs(workoutLogs, exerciseName, type = 'weight') {
   const history = getAllExerciseHistoryFromLogs(workoutLogs, exerciseName);
+  const cardioUnits = new Set();
+  history.forEach((entry) => {
+    if ((entry.type || 'strength') !== 'cardio') return;
+    performedSets(entry).forEach((s) => {
+      if (parseFloat(s?.distance) > 0) cardioUnits.add(s?.unit || 'miles');
+    });
+  });
+  const sharedCardioUnit = cardioUnits.size === 1 ? [...cardioUnits][0] : 'miles';
+  const normalizeCardio = cardioUnits.size > 1;
+
   return history
     .reverse()
     .map((entry) => {
@@ -378,13 +408,18 @@ export function getExerciseProgressionDataFromLogs(workoutLogs, exerciseName, ty
 
       if (exerciseType === 'cardio') {
         if (type === 'distance') {
-          value = calculateTotalDistance(pset);
+          value = pset.reduce((total, s) => {
+            const d = parseFloat(s?.distance);
+            if (!Number.isFinite(d) || d <= 0) return total;
+            return total + (normalizeCardio ? distanceToMiles(d, s?.unit || 'miles') : d);
+          }, 0);
         } else if (type === 'pace') {
           const paces = pset
             .map((s) => {
-              const d = parseFloat(s.distance);
+              const rawD = parseFloat(s?.distance);
+              const d = normalizeCardio ? distanceToMiles(rawD, s?.unit || 'miles') : rawD;
               const t = parseTimeToSeconds(s.time);
-              return d > 0 && t > 0 ? t / d : Infinity;
+              return Number.isFinite(d) && d > 0 && t > 0 ? t / d : Infinity;
             })
             .filter((p) => p !== Infinity);
           value = paces.length > 0 ? Math.min(...paces) : 0;
@@ -395,7 +430,7 @@ export function getExerciseProgressionDataFromLogs(workoutLogs, exerciseName, ty
         if (type === 'reps') {
           value = Math.max(0, ...pset.map((s) => parseInt(s.reps, 10) || 0));
         } else if (type === 'holdTime') {
-          value = Math.max(0, ...pset.map((s) => parseInt(s.holdTime, 10) || 0));
+          value = Math.max(0, ...pset.map((s) => parseTimeToSeconds(s.holdTime)));
         }
       } else if (exerciseType === 'tabata') {
         if (type === 'rounds') {
@@ -419,6 +454,7 @@ export function getExerciseProgressionDataFromLogs(workoutLogs, exerciseName, ty
         date: formatLocalDate(entry.date),
         value,
         fullDate: entry.date,
+        ...(exerciseType === 'cardio' ? { unit: sharedCardioUnit } : {}),
       };
     })
     .filter((d) => d.value > 0);

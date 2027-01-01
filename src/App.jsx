@@ -15,6 +15,7 @@ import {
   readDrafts,
   pruneOldDrafts,
   writeDraftsSafe,
+  hasNonEmptyCloudData,
   downloadJsonFile,
 } from './storage.js';
 import {
@@ -125,7 +126,7 @@ if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
     calculateVolume, resolveTMKey, computePRsForExercise, checkPRsForExercise, migrateHistoricalPRs,
     todayLocalISO, parseLogKey, getNextUpSlot, resolveStartWeek, paceUnitLabel, buildPreviousSessionMap,
     relabelBlockMetadata, removeExerciseFromBlockMetadata,
-    isChunkLoadError, pruneOldDrafts,
+    isChunkLoadError, pruneOldDrafts, hasNonEmptyCloudData,
   };
 }
 
@@ -136,6 +137,35 @@ const snapshotTrainingMaxes = (tmMap) =>
     acc[name] = { true1RM: tm.true1RM, trainingMax: tm.trainingMax, trainingMaxPercent: tm.trainingMaxPercent };
     return acc;
   }, {});
+
+const NoticeToast = ({ notice, onDismiss, testId }) => {
+  if (!notice) return null;
+  const isSuccess = notice.kind === 'success';
+  return (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md" data-testid={testId}>
+      <div
+        role={isSuccess ? 'status' : 'alert'}
+        className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
+          isSuccess
+            ? 'bg-emerald-950/95 border-emerald-700 text-emerald-200'
+            : 'bg-red-950/95 border-red-700 text-red-200'
+        }`}
+      >
+        {isSuccess
+          ? <Check className="w-5 h-5 shrink-0 mt-0.5" />
+          : <X className="w-5 h-5 shrink-0 mt-0.5" />}
+        <span className="text-sm flex-1">{notice.message ?? notice.text}</span>
+        <button
+          onClick={onDismiss}
+          className="shrink-0 text-current opacity-60 hover:opacity-100"
+          title="Dismiss"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 const WorkoutTracker = () => {
   const { LazyComponent: ProgressView, retry: retryProgressView, attempt: progressAttempt } = useRetryableLazy(loadProgressView);
@@ -245,6 +275,29 @@ const WorkoutTracker = () => {
   const [exRenameValue, setExRenameValue] = useState('');
   const [exFilter, setExFilter] = useState('');
   const saveTimeoutRef = useRef(null);
+  const inFlightUpsertRef = useRef(null);
+  const queuedUpsertRef = useRef(false);
+  const signingOutRef = useRef(false);
+  const syncPayloadRef = useRef({
+    user: null,
+    dataLoaded: false,
+    workoutLogs: {},
+    blocks: [],
+    personalRecords: {},
+    currentBlock: 1,
+    blockMetadata: {},
+    trainingMaxes: {},
+  });
+  syncPayloadRef.current = {
+    user,
+    dataLoaded,
+    workoutLogs,
+    blocks,
+    personalRecords,
+    currentBlock,
+    blockMetadata,
+    trainingMaxes,
+  };
 
   // Rest Timer: global, timestamp-based (not tick-decremented) so it survives backgrounding
   // without drifting, and persisted to localStorage so it survives a refresh.
@@ -412,8 +465,8 @@ const WorkoutTracker = () => {
 
       setWorkoutLogs(parsedLogs);
       const rawBlocks = savedBlocks ? JSON.parse(savedBlocks) : null;
-      const parsedBlocks = Array.isArray(rawBlocks) && rawBlocks.length > 0 ? rawBlocks : null;
-      if (parsedBlocks) setBlocks(parsedBlocks);
+      const resolvedBlocks = Array.isArray(rawBlocks) && rawBlocks.length > 0 ? rawBlocks : [createEmptyBlock()];
+      setBlocks(resolvedBlocks);
 
       const rawMeta = savedBlockMetadata ? JSON.parse(savedBlockMetadata) : null;
       const parsedBlockMetadata = isPlainObject(rawMeta) ? rawMeta : null;
@@ -429,9 +482,9 @@ const WorkoutTracker = () => {
       localStorage.setItem('block-metadata', JSON.stringify(merged));
 
       setCurrentWeek(resolveStartWeek(
-        parsedBlock, parsedLogs, parsedBlocks?.[0]?.template,
+        parsedBlock, parsedLogs, resolvedBlocks[0]?.template,
         merged[parsedBlock]?.currentWeek ?? readWeekMirror(parsedBlock),
-        parsedBlocks?.[0]?.weeks
+        resolvedBlocks[0]?.weeks
       ));
 
       if (savedPRs) {
@@ -443,16 +496,20 @@ const WorkoutTracker = () => {
         }
       } else if (Object.keys(parsedLogs).length > 0) {
         setPersonalRecords(migrateHistoricalPRs(parsedLogs));
+      } else {
+        setPersonalRecords({});
       }
 
       const savedTM = localStorage.getItem('training-maxes');
       if (savedTM) {
         try {
           const parsedTM = JSON.parse(savedTM);
-          if (isPlainObject(parsedTM)) setTrainingMaxes(parsedTM);
+          setTrainingMaxes(isPlainObject(parsedTM) ? parsedTM : {});
         } catch {
-          /* ignore corrupt training-maxes JSON */
+          setTrainingMaxes({});
         }
+      } else {
+        setTrainingMaxes({});
       }
     } catch (error) {
       console.error('Error loading saved data');
@@ -463,8 +520,8 @@ const WorkoutTracker = () => {
   const loadFromCloud = (data) => {
     const parsedLogs = isPlainObject(data.workout_logs) ? data.workout_logs : {};
     setWorkoutLogs(parsedLogs);
-    const validBlocks = Array.isArray(data.blocks) && data.blocks.length > 0 ? data.blocks : null;
-    if (validBlocks) setBlocks(validBlocks);
+    const resolvedBlocks = Array.isArray(data.blocks) && data.blocks.length > 0 ? data.blocks : [createEmptyBlock()];
+    setBlocks(resolvedBlocks);
 
     const cloudMeta = isPlainObject(data.block_metadata) ? data.block_metadata : {};
     const highestBlock = highestBlockNumber(parsedLogs, cloudMeta);
@@ -475,32 +532,30 @@ const WorkoutTracker = () => {
     setBlockMetadata(merged);
 
     setCurrentWeek(resolveStartWeek(
-      parsedBlock, parsedLogs, validBlocks?.[0]?.template,
+      parsedBlock, parsedLogs, resolvedBlocks[0]?.template,
       merged[parsedBlock]?.currentWeek ?? readWeekMirror(parsedBlock),
-      validBlocks?.[0]?.weeks
+      resolvedBlocks[0]?.weeks
     ));
 
     let resolvedPRs = {};
     if (isPlainObject(data.personal_records) && Object.keys(data.personal_records).length > 0) {
       resolvedPRs = data.personal_records;
-      setPersonalRecords(resolvedPRs);
     } else if (Object.keys(parsedLogs).length > 0) {
       resolvedPRs = migrateHistoricalPRs(parsedLogs);
-      setPersonalRecords(resolvedPRs);
     }
+    setPersonalRecords(resolvedPRs);
 
-    if (isPlainObject(data.training_maxes) && Object.keys(data.training_maxes).length > 0) {
-      setTrainingMaxes(data.training_maxes);
-    }
+    const resolvedTMs = isPlainObject(data.training_maxes) ? data.training_maxes : {};
+    setTrainingMaxes(resolvedTMs);
 
     // Cache in localStorage
     try {
       localStorage.setItem('workout-logs', JSON.stringify(parsedLogs));
-      if (validBlocks) localStorage.setItem('workout-blocks', JSON.stringify(validBlocks));
+      localStorage.setItem('workout-blocks', JSON.stringify(resolvedBlocks));
       localStorage.setItem('personal-records', JSON.stringify(resolvedPRs));
       localStorage.setItem('current-block', JSON.stringify(parsedBlock));
       localStorage.setItem('block-metadata', JSON.stringify(merged));
-      if (isPlainObject(data.training_maxes)) localStorage.setItem('training-maxes', JSON.stringify(data.training_maxes));
+      localStorage.setItem('training-maxes', JSON.stringify(resolvedTMs));
     } catch (e) {
       console.error('Error caching to localStorage:', e);
     }
@@ -528,6 +583,8 @@ const WorkoutTracker = () => {
 
   // Load data on mount or when user changes
   React.useEffect(() => {
+    let cancelled = false;
+
     const loadData = async () => {
       setDataLoaded(false);
       if (import.meta.env.VITE_TEST_HOOKS === '1') {
@@ -537,6 +594,7 @@ const WorkoutTracker = () => {
           }
         } catch { /* ignore */ }
       }
+      if (cancelled) return;
       let hadData = hasStoredData();
 
       if (user && supabase) {
@@ -546,10 +604,15 @@ const WorkoutTracker = () => {
             .select('*')
             .eq('id', user.id)
             .single();
+          if (cancelled) return;
 
           if (error && error.code === 'PGRST116') {
             // No row exists yet: load local data, it will auto-sync to cloud
-            await supabase.from('user_data').insert({ id: user.id });
+            const { error: insertError } = await supabase.from('user_data').insert({ id: user.id });
+            if (cancelled) return;
+            if (insertError) {
+              console.error('Error creating user_data row:', insertError);
+            }
             loadFromLocalStorage();
           } else if (error) {
             throw error;
@@ -557,8 +620,8 @@ const WorkoutTracker = () => {
             // Prefer cloud data: unless this device has a committed save the cloud never
             // confirmed (see SYNC_PENDING_KEY). Then local is newer: load it, and the autosave
             // effect pushes it up and clears the marker.
-            const hasCloudData = data.workout_logs && Object.keys(data.workout_logs).length > 0;
-            const localIsAhead = hadData && (readSyncPending() || '').startsWith(`${user.id}|`);
+            const hasCloudData = hasNonEmptyCloudData(data);
+            const localIsAhead = hadData && syncMarkerFor(user.id, readSyncPending());
             if (hasCloudData && !localIsAhead) {
               loadFromCloud(data);
               hadData = true;
@@ -567,6 +630,7 @@ const WorkoutTracker = () => {
             }
           }
         } catch (error) {
+          if (cancelled) return;
           // No internet or Supabase error: silently fall back to local
           console.error('Error loading from Supabase:', error);
           loadFromLocalStorage();
@@ -576,9 +640,10 @@ const WorkoutTracker = () => {
         loadFromLocalStorage();
       }
 
+      if (cancelled) return;
       setDataLoaded(true);
 
-        // First-run onboarding: only for a browser/account with no template and no logs at all,
+      // First-run onboarding: only for a browser/account with no template and no logs at all,
       // and only once ever (the flag survives so re-opening the app never re-triggers it).
       if (!hadData && !localStorage.getItem('onboarding-complete')) {
         setShowOnboarding(true);
@@ -588,11 +653,15 @@ const WorkoutTracker = () => {
     if (!authLoading) {
       loadData();
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [user, authLoading]);
 
   // Save data
   React.useEffect(() => {
-    if (dataLoaded) {
+    if (dataLoaded && !signingOutRef.current) {
       try {
         localStorage.setItem('workout-logs', JSON.stringify(workoutLogs));
       } catch (error) {
@@ -602,7 +671,7 @@ const WorkoutTracker = () => {
   }, [workoutLogs, dataLoaded]);
 
   React.useEffect(() => {
-    if (dataLoaded) {
+    if (dataLoaded && !signingOutRef.current) {
       try {
         localStorage.setItem('workout-blocks', JSON.stringify(blocks));
       } catch (error) {
@@ -612,7 +681,7 @@ const WorkoutTracker = () => {
   }, [blocks, dataLoaded]);
 
   React.useEffect(() => {
-    if (dataLoaded) {
+    if (dataLoaded && !signingOutRef.current) {
       try {
         localStorage.setItem('personal-records', JSON.stringify(personalRecords));
       } catch (error) {
@@ -622,7 +691,7 @@ const WorkoutTracker = () => {
   }, [personalRecords, dataLoaded]);
 
   React.useEffect(() => {
-    if (dataLoaded) {
+    if (dataLoaded && !signingOutRef.current) {
       try {
         localStorage.setItem('training-maxes', JSON.stringify(trainingMaxes));
       } catch (error) {
@@ -633,12 +702,12 @@ const WorkoutTracker = () => {
 
   // Auto training maxes (v3.2): every logged strength exercise gets a TM, and auto TMs follow new e1RMs.
   React.useEffect(() => {
-    if (!dataLoaded) return;
+    if (!dataLoaded || signingOutRef.current) return;
     setTrainingMaxes(prev => buildAutoTrainingMaxes(workoutLogs, prev, todayLocalISO()).map);
   }, [workoutLogs, dataLoaded]);
 
   React.useEffect(() => {
-    if (dataLoaded) {
+    if (dataLoaded && !signingOutRef.current) {
       try {
         localStorage.setItem('current-block', JSON.stringify(currentBlock));
       } catch (error) {
@@ -648,7 +717,7 @@ const WorkoutTracker = () => {
   }, [currentBlock, dataLoaded]);
 
   React.useEffect(() => {
-    if (dataLoaded) {
+    if (dataLoaded && !signingOutRef.current) {
       try {
         localStorage.setItem('block-metadata', JSON.stringify(blockMetadata));
       } catch (error) {
@@ -675,47 +744,82 @@ const WorkoutTracker = () => {
     } catch { /* quota: the metadata copy is the source of truth anyway */ }
   }, [currentBlock, currentWeek, dataLoaded]);
 
-  // Debounced save to Supabase. A failed fetch while a save is waiting stays Pending
-  // (the chip retries on reconnect). An API rejection, code and all, is Error.
+  // Debounced, serialized save to Supabase. Reads the latest state from syncPayloadRef so
+  // listeners and retry timers stay stable and concurrent calls queue cleanly behind any
+  // in-flight request instead of racing out of order. A failed fetch while a save is waiting
+  // stays Pending (the chip retries on reconnect). An API rejection, code and all, is Error.
   const upsertToSupabase = useCallback(async () => {
+    if (signingOutRef.current) return;
     // dataLoaded guards the empty initial state. A reconnect poll must not upload
     // that blank state over a save that is still being read from storage.
-    if (!user || !supabase || !dataLoaded) return;
-    const pendingToken = readSyncPending(); // captured before the request so a later save isn't cleared by it
-    try {
-      const { error } = await supabase
-        .from('user_data')
-        .upsert({
-          id: user.id,
-          workout_logs: workoutLogs,
-          blocks: blocks,
-          personal_records: personalRecords,
-          current_block: currentBlock,
-          block_metadata: blockMetadata,
-          training_maxes: trainingMaxes
-        });
+    const initial = syncPayloadRef.current;
+    if (!initial.user || !supabase || !initial.dataLoaded) return;
 
-      if (error) throw error;
-      clearSyncPending(pendingToken);
-      if (syncMarkerFor(user.id, readSyncPending())) setCloudSync({ phase: 'pending', detail: '' });
-      else setCloudSync({ phase: 'synced', detail: '' });
-    } catch (error) {
-      console.error('Error saving to Supabase:', error);
-      const offline = isOfflineSyncError(error, typeof navigator === 'undefined' ? true : navigator.onLine);
-      const waiting = syncMarkerFor(user.id, pendingToken)
-        || syncMarkerFor(user.id, readSyncPending())
-        || cloudSyncRef.current.phase === 'pending';
-      if (offline && waiting) {
-        setCloudSync({ phase: 'pending', detail: '' });
-      } else if (!offline) {
-        const detail = String(error?.message || 'Cloud save failed').slice(0, 180);
-        setCloudSync({ phase: 'error', detail });
-      }
+    if (inFlightUpsertRef.current) {
+      queuedUpsertRef.current = true;
+      return inFlightUpsertRef.current;
     }
-  }, [user, dataLoaded, workoutLogs, blocks, personalRecords, currentBlock, blockMetadata, trainingMaxes]);
+
+    const runLoop = async () => {
+      try {
+        do {
+          queuedUpsertRef.current = false;
+          if (signingOutRef.current) break;
+          const current = syncPayloadRef.current;
+          if (!current.user || !supabase || !current.dataLoaded) break;
+          const targetUserId = current.user.id;
+          const pendingToken = readSyncPending(); // captured before the request so a later save isn't cleared by it
+          try {
+            const { error } = await supabase
+              .from('user_data')
+              .upsert({
+                id: targetUserId,
+                workout_logs: current.workoutLogs,
+                blocks: current.blocks,
+                personal_records: current.personalRecords,
+                current_block: current.currentBlock,
+                block_metadata: current.blockMetadata,
+                training_maxes: current.trainingMaxes
+              });
+
+            if (error) throw error;
+            if (signingOutRef.current || syncPayloadRef.current.user?.id !== targetUserId) break;
+            clearSyncPending(pendingToken);
+            if (queuedUpsertRef.current || syncMarkerFor(targetUserId, readSyncPending())) {
+              setCloudSync({ phase: 'pending', detail: '' });
+            } else {
+              setCloudSync({ phase: 'synced', detail: '' });
+            }
+          } catch (error) {
+            console.error('Error saving to Supabase:', error);
+            if (signingOutRef.current || syncPayloadRef.current.user?.id !== targetUserId) break;
+            const offline = isOfflineSyncError(error, typeof navigator === 'undefined' ? true : navigator.onLine);
+            const waiting = syncMarkerFor(targetUserId, pendingToken)
+              || syncMarkerFor(targetUserId, readSyncPending())
+              || cloudSyncRef.current.phase === 'pending';
+            if (offline && waiting) {
+              setCloudSync({ phase: 'pending', detail: '' });
+            } else if (!offline) {
+              const detail = String(error?.message || 'Cloud save failed').slice(0, 180);
+              setCloudSync({ phase: 'error', detail });
+            }
+            queuedUpsertRef.current = false;
+            break;
+          }
+        } while (queuedUpsertRef.current);
+      } finally {
+        inFlightUpsertRef.current = null;
+      }
+    };
+
+    const promise = runLoop();
+    inFlightUpsertRef.current = promise;
+    return promise;
+  }, []);
 
   const saveToSupabase = useCallback(() => {
-    if (!user || !supabase || !dataLoaded) return;
+    const { user: currentUser, dataLoaded: loaded } = syncPayloadRef.current;
+    if (!currentUser || !supabase || !loaded || signingOutRef.current) return;
 
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
@@ -725,12 +829,12 @@ const WorkoutTracker = () => {
       saveTimeoutRef.current = null;
       upsertToSupabase();
     }, 1000);
-  }, [user, dataLoaded, upsertToSupabase]);
+  }, [upsertToSupabase]);
 
   // Trigger Supabase sync when data changes
   React.useEffect(() => {
     saveToSupabase();
-  }, [saveToSupabase]);
+  }, [user, dataLoaded, workoutLogs, blocks, personalRecords, currentBlock, blockMetadata, trainingMaxes, saveToSupabase]);
 
   // Helper to update template/metadata state without leaving stale local state behind.
   const clearAllPendingTimers = () => {
@@ -857,12 +961,17 @@ const WorkoutTracker = () => {
       const saved = localStorage.getItem('rest-timer');
       if (!saved) return;
       const parsed = JSON.parse(saved);
-      if (!parsed || typeof parsed._savedAt !== 'number' || Date.now() - parsed._savedAt > 10 * 60 * 1000) {
+      const now = Date.now();
+      if (!parsed || typeof parsed._savedAt !== 'number' || now - parsed._savedAt > 10 * 60 * 1000) {
         localStorage.removeItem('rest-timer');
         return;
       }
       delete parsed._savedAt;
-      setRestTimer(parsed);
+      if (parsed.running && typeof parsed.endsAt === 'number' && parsed.endsAt <= now) {
+        setRestTimer({ ...parsed, running: false, remainingMs: 0 });
+      } else {
+        setRestTimer(parsed);
+      }
     } catch { /* ignore malformed/unavailable storage */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -888,8 +997,9 @@ const WorkoutTracker = () => {
   // Single chokepoint for every draft write, so bumping draftsVersion here is enough to make
   // the (non-reactive) localStorage drafts observable by the calendar's recovery banner.
   const writeDraftsObject = (drafts) => {
-    writeDraftsSafe(drafts);
-    setDraftsVersion(v => v + 1);
+    const ok = writeDraftsSafe(drafts);
+    if (ok) setDraftsVersion(v => v + 1);
+    return ok;
   };
 
   const currentLogKey = selectedDay ? `block${currentBlock}-week${currentWeek}-${selectedDay}` : null;
@@ -905,13 +1015,18 @@ const WorkoutTracker = () => {
 
   const saveDraftNow = () => {
     const latest = draftLatestRef.current;
-    if (!latest.currentLogKey) return;
+    if (!latest.currentLogKey) return false;
     const drafts = pruneOldDrafts(readDrafts());
     const savedAt = Date.now();
     drafts[latest.currentLogKey] = { date: latest.logDate, exercises: latest.exercises, savedAt };
-    writeDraftsObject(drafts);
-    setDraftSavedAt(savedAt);
+    const ok = writeDraftsObject(drafts);
     setDraftSaving(false);
+    if (!ok) {
+      setSaveNotice({ kind: 'error', message: 'Could not save draft locally (storage full).' });
+      return false;
+    }
+    setDraftSavedAt(savedAt);
+    return true;
   };
 
   const flushPendingDraft = () => {
@@ -1042,6 +1157,7 @@ const WorkoutTracker = () => {
         clearTimeout(draftDebounceRef.current);
         draftDebounceRef.current = null;
       }
+      setDraftSaving(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exercises, logDate, view, currentLogKey]);
@@ -1099,26 +1215,28 @@ const WorkoutTracker = () => {
   // Shared helper so both renameExercise and mergeExercises keep plans, TM snapshots, template
   // links, and in-progress drafts in sync.
   const relabelMetadataAndDrafts = (sources, toName) => {
+    const trimmedSources = new Set(Array.from(sources).map(s => String(s || '').trim()).filter(Boolean));
+    const hasSource = (val) => typeof val === 'string' && trimmedSources.has(val.trim());
     setBlocks(prev => {
       const nb = structuredClone(prev);
       Object.values(nb[0]?.template || {}).forEach(day =>
         (day.exercises || []).forEach(ex => {
-          if (sources.has(ex.name)) ex.name = toName;
-          if (sources.has(ex.tmLink)) ex.tmLink = toName;
+          if (hasSource(ex.name)) ex.name = toName;
+          if (hasSource(ex.tmLink)) ex.tmLink = toName;
         })
       );
       return nb;
     });
-    setBlockMetadata(prev => relabelBlockMetadata(prev, sources, toName));
+    setBlockMetadata(prev => relabelBlockMetadata(prev, trimmedSources, toName));
     const drafts = readDrafts();
     let draftsTouched = false;
     Object.values(drafts).forEach(draft => {
       (draft.exercises || []).forEach(ex => {
-        if (sources.has(ex.name)) {
+        if (hasSource(ex.name)) {
           ex.name = toName;
           draftsTouched = true;
         }
-        if (sources.has(ex.tmLink)) {
+        if (hasSource(ex.tmLink)) {
           ex.tmLink = toName;
           draftsTouched = true;
         }
@@ -1135,23 +1253,25 @@ const WorkoutTracker = () => {
   };
 
   const renameExercise = (oldName, newName) => {
-    if (!newName.trim() || newName.trim() === oldName) return;
-    const n = newName.trim();
+    const oldTrim = String(oldName || '').trim();
+    const n = String(newName || '').trim();
+    if (!oldTrim || !n || n === oldTrim) return;
     const conflict = allKnownExerciseNames.find(
-      k => k.toLowerCase().trim() === n.toLowerCase() && k !== oldName
+      k => k.toLowerCase().trim() === n.toLowerCase() && k.trim() !== oldTrim
     );
     if (conflict) {
-      mergeExercises([oldName], conflict);
+      mergeExercises([oldTrim], conflict);
       return;
     }
+    const matchesOld = (val) => typeof val === 'string' && val.trim() === oldTrim;
     setWorkoutLogs(prev => {
       const updated = {};
       Object.entries(prev).forEach(([key, log]) => {
         updated[key] = {
           ...log,
           exercises: log.exercises?.map(ex => {
-            const renameName = ex.name === oldName;
-            const renameLink = ex.tmLink === oldName;
+            const renameName = matchesOld(ex.name);
+            const renameLink = matchesOld(ex.tmLink);
             if (!renameName && !renameLink) return ex;
             return {
               ...ex,
@@ -1164,44 +1284,53 @@ const WorkoutTracker = () => {
       return updated;
     });
     setPersonalRecords(prev => {
-      if (!prev[oldName]) return prev;
+      const matchedKeys = Object.keys(prev).filter(k => k.trim() === oldTrim);
+      if (matchedKeys.length === 0) return prev;
       const updated = { ...prev };
-      updated[n] = updated[oldName];
-      delete updated[oldName];
+      const entry = updated[oldTrim] ?? updated[matchedKeys[0]];
+      matchedKeys.forEach(k => delete updated[k]);
+      updated[n] = entry;
       return updated;
     });
     setTrainingMaxes(prev => {
-      if (!prev[oldName]) return prev;
+      const matchedKeys = Object.keys(prev).filter(k => k.trim() === oldTrim);
+      if (matchedKeys.length === 0) return prev;
       const updated = { ...prev };
-      updated[n] = updated[oldName];
-      delete updated[oldName];
+      const entry = updated[oldTrim] ?? updated[matchedKeys[0]];
+      matchedKeys.forEach(k => delete updated[k]);
+      updated[n] = entry;
       return updated;
     });
-    relabelMetadataAndDrafts(new Set([oldName]), n);
-    if (selectedExerciseHistory === oldName) setSelectedExerciseHistory(n);
+    relabelMetadataAndDrafts(new Set([oldTrim]), n);
+    if (selectedExerciseHistory && selectedExerciseHistory.trim() === oldTrim) setSelectedExerciseHistory(n);
     markDirtyForSync();
   };
 
   const deleteExercise = (name) => {
+    const targetTrim = String(name || '').trim();
+    if (!targetTrim) return;
+    const matchesTarget = (val) => typeof val === 'string' && val.trim() === targetTrim;
     setWorkoutLogs(prev => {
       const updated = {};
       Object.entries(prev).forEach(([key, log]) => {
-        const filtered = (log.exercises?.filter(ex => ex.name !== name) || [])
-          .map(ex => (ex.tmLink === name ? { ...ex, tmLink: undefined } : ex));
+        const filtered = (log.exercises?.filter(ex => !matchesTarget(ex.name)) || [])
+          .map(ex => (matchesTarget(ex.tmLink) ? { ...ex, tmLink: undefined } : ex));
         updated[key] = { ...log, exercises: filtered };
       });
       return updated;
     });
     setPersonalRecords(prev => {
-      if (!prev[name]) return prev;
+      const matchedKeys = Object.keys(prev).filter(k => k.trim() === targetTrim);
+      if (matchedKeys.length === 0) return prev;
       const updated = { ...prev };
-      delete updated[name];
+      matchedKeys.forEach(k => delete updated[k]);
       return updated;
     });
     setTrainingMaxes(prev => {
-      if (!prev[name]) return prev;
+      const matchedKeys = Object.keys(prev).filter(k => k.trim() === targetTrim);
+      if (matchedKeys.length === 0) return prev;
       const updated = { ...prev };
-      delete updated[name];
+      matchedKeys.forEach(k => delete updated[k]);
       return updated;
     });
     setBlocks(prev => {
@@ -1209,24 +1338,37 @@ const WorkoutTracker = () => {
       Object.values(nb[0]?.template || {}).forEach(day => {
         if (!Array.isArray(day.exercises)) return;
         day.exercises = day.exercises
-          .filter(ex => ex.name !== name)
-          .map(ex => (ex.tmLink === name ? { ...ex, tmLink: undefined } : ex));
+          .filter(ex => !matchesTarget(ex.name))
+          .map(ex => (matchesTarget(ex.tmLink) ? { ...ex, tmLink: undefined } : ex));
       });
       return nb;
     });
-    setBlockMetadata(prev => removeExerciseFromBlockMetadata(prev, name));
+    setBlockMetadata(prev => removeExerciseFromBlockMetadata(prev, targetTrim));
     const drafts = readDrafts();
     let draftsTouched = false;
     Object.values(drafts).forEach(draft => {
       if (!Array.isArray(draft.exercises)) return;
-      const filtered = draft.exercises.filter(ex => ex.name !== name);
-      if (filtered.length !== draft.exercises.length) {
+      let changed = false;
+      const filtered = [];
+      draft.exercises.forEach(ex => {
+        if (matchesTarget(ex.name)) {
+          changed = true;
+          return;
+        }
+        if (matchesTarget(ex.tmLink)) {
+          changed = true;
+          filtered.push({ ...ex, tmLink: undefined });
+          return;
+        }
+        filtered.push(ex);
+      });
+      if (changed) {
         draft.exercises = filtered;
         draftsTouched = true;
       }
     });
     if (draftsTouched) writeDraftsObject(drafts);
-    if (selectedExerciseHistory === name) setSelectedExerciseHistory(null);
+    if (selectedExerciseHistory && selectedExerciseHistory.trim() === targetTrim) setSelectedExerciseHistory(null);
     markDirtyForSync();
   };
 
@@ -1443,7 +1585,7 @@ const WorkoutTracker = () => {
           const weights = logEx.sets.map(s => parseFloat(s.weight)).filter(w => w > 0);
           const tmKey = existingEx?.tmLink || logEx.name;
           const tm = lookupTrainingMax(tmKey);
-          if (tm && weights.length > 0) {
+          if (tm && Number.isFinite(tm.trainingMax) && tm.trainingMax > 0 && weights.length > 0) {
             const avg = weights.reduce((a, b) => a + b, 0) / weights.length;
             percentage = Math.round(avg / tm.trainingMax * 100);
           }
@@ -1488,10 +1630,24 @@ const WorkoutTracker = () => {
         "Your latest workout hasn't synced to the cloud yet. Signing out now will remove it from this device. Sign out anyway?"
       )) return;
     }
-    await supabase.auth.signOut();
+    signingOutRef.current = true;
     clearAllPendingTimers();
-    setSessionTimer(null);
-    stopRestTimer();
+    queuedUpsertRef.current = false;
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        signingOutRef.current = false;
+        setSaveNotice({ kind: 'error', message: error.message || 'Could not sign out. Please try again.' });
+        return;
+      }
+    } catch (err) {
+      signingOutRef.current = false;
+      setSaveNotice({ kind: 'error', message: err?.message || 'Could not sign out. Please try again.' });
+      return;
+    }
+    syncPayloadRef.current = { ...syncPayloadRef.current, user: null, dataLoaded: false };
+    setDataLoaded(false);
+    setUser(null);
     localStorage.removeItem('workout-logs');
     localStorage.removeItem('workout-blocks');
     localStorage.removeItem('personal-records');
@@ -1504,6 +1660,28 @@ const WorkoutTracker = () => {
     localStorage.removeItem('rest-timer');
     localStorage.removeItem(PRE_IMPORT_BACKUP_KEY);
     localStorage.removeItem(SYNC_PENDING_KEY);
+    setBlocks([createEmptyBlock()]);
+    setWorkoutLogs({});
+    setPersonalRecords({});
+    setTrainingMaxes({});
+    setBlockMetadata({ 1: { name: 'Cycle 1', startDate: todayLocalISO(), currentWeek: 1 } });
+    setCurrentBlock(1);
+    setCurrentWeek(1);
+    setSelectedDay(null);
+    setExercises([]);
+    setSelectedExerciseHistory(null);
+    setView('calendar');
+    setCloudSync({ phase: 'idle', detail: '' });
+    setSessionTimer(null);
+    stopRestTimer();
+    setPrefilled(false);
+    setLogDate('');
+    setDraftSavedAt(null);
+    setDraftBanner(null);
+    setPlanBanner(null);
+    openedSnapshotRef.current = null;
+    setDraftsVersion(v => v + 1);
+    signingOutRef.current = false;
   };
 
   // Days shown on the Calendar: any day defined in the template, or that has a log this week
@@ -1855,21 +2033,26 @@ const WorkoutTracker = () => {
   // Merge one or more exercises' entire history into another (relabel logs, recompute PRs, fold TMs & template).
   // fromNames may be a single name or an array; all are folded into toName in one pass.
   const mergeExercises = (fromNames, toName) => {
-    const sources = new Set((Array.isArray(fromNames) ? fromNames : [fromNames]).filter(n => n && n !== toName));
-    if (!toName || sources.size === 0) return;
+    const cleanTarget = String(toName || '').trim();
+    const sources = new Set(
+      (Array.isArray(fromNames) ? fromNames : [fromNames])
+        .map(n => String(n || '').trim())
+        .filter(n => n && n !== cleanTarget)
+    );
+    if (!cleanTarget || sources.size === 0) return;
     // Relabel logs (both exercise name and tmLink).
     const newLogs = {};
     Object.entries(workoutLogs).forEach(([key, log]) => {
       newLogs[key] = {
         ...log,
         exercises: (log.exercises || []).map(ex => {
-          const renameName = sources.has(ex.name);
-          const renameLink = sources.has(ex.tmLink);
+          const renameName = sources.has(String(ex.name || '').trim());
+          const renameLink = sources.has(String(ex.tmLink || '').trim());
           if (!renameName && !renameLink) return ex;
           return {
             ...ex,
-            ...(renameName ? { name: toName } : {}),
-            ...(renameLink ? { tmLink: toName } : {}),
+            ...(renameName ? { name: cleanTarget } : {}),
+            ...(renameLink ? { tmLink: cleanTarget } : {}),
           };
         })
       };
@@ -1880,25 +2063,26 @@ const WorkoutTracker = () => {
     // Fold training maxes: keep the highest true1RM across the whole cluster.
     setTrainingMaxes(prev => {
       const updated = { ...prev };
-      let best = updated[toName] || null;
+      let best = updated[cleanTarget] || null;
       // The merged TM stays auto only if every entry was auto: one manual TM in the cluster means
       // the user set this lift, so the winner's flag mustn't silently hand it to auto-raise.
       let allAuto = !best || !!best.auto;
-      sources.forEach(src => {
-        const from = updated[src];
+      Object.keys(updated).forEach(k => {
+        if (!sources.has(k.trim())) return;
+        const from = updated[k];
         if (from && !from.auto) allAuto = false;
         if (from && (!best || Number(from.true1RM) > Number(best.true1RM || 0))) best = from;
-        delete updated[src];
+        delete updated[k];
       });
       if (best) {
         const { auto: _auto, ...rest } = best;
-        updated[toName] = allAuto ? { ...rest, auto: true } : rest;
+        updated[cleanTarget] = allAuto ? { ...rest, auto: true } : rest;
       }
       return updated;
     });
-    relabelMetadataAndDrafts(sources, toName);
-    if (selectedExerciseHistory && sources.has(selectedExerciseHistory)) {
-      setSelectedExerciseHistory(toName);
+    relabelMetadataAndDrafts(sources, cleanTarget);
+    if (selectedExerciseHistory && sources.has(String(selectedExerciseHistory).trim())) {
+      setSelectedExerciseHistory(cleanTarget);
     }
     markDirtyForSync();
   };
@@ -2071,7 +2255,7 @@ const WorkoutTracker = () => {
 
     setSaveNotice({
       kind: 'success',
-      message: `Saved ${DAY_LABELS[selectedDay]} Â· Week ${currentWeek} Â· ${formatDate(date)}`
+      message: `Saved ${DAY_LABELS[selectedDay]} \u00b7 Week ${currentWeek} \u00b7 ${formatDate(date)}`
     });
 
     // Build training-max suggestions from what was just logged (applied only on user confirm)
@@ -2131,7 +2315,7 @@ const WorkoutTracker = () => {
 
     setSaveNotice({
       kind: 'success',
-      message: `Planned ${DAY_LABELS[selectedDay]} Â· Week ${currentWeek}`
+      message: `Planned ${DAY_LABELS[selectedDay]} \u00b7 Week ${currentWeek}`
     });
     setPrefilled(false);
     setView('calendar');
@@ -2381,7 +2565,7 @@ const WorkoutTracker = () => {
     const nowCompleting = !set.completed;
 
     if (nowCompleting) {
-      const previousSession = getPreviousSession(exercise.name, currentLogKey);
+      const previousSession = getPreviousSession(exercise.name);
       exercise.sets[setIdx] = { ...prefillSetOnComplete(exercise, setIdx, previousSession), completed: true };
     } else {
       exercise.sets[setIdx] = { ...set, completed: false };
@@ -2405,6 +2589,26 @@ const WorkoutTracker = () => {
     }
   };
 
+  const closePRModal = () => {
+    setShowPRModal(false);
+    setNewPRs([]);
+    setPrTMSaved({});
+    if (tmSuggestions.length > 0) {
+      setShowTMSuggestModal(true);
+    } else {
+      setPrefilled(false);
+      setView('calendar');
+    }
+  };
+
+  const closeTMSuggestModal = () => {
+    setShowTMSuggestModal(false);
+    setTmSuggestions([]);
+    setTmSuggestSelected({});
+    setPrefilled(false);
+    setView('calendar');
+  };
+
   React.useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
@@ -2412,17 +2616,8 @@ const WorkoutTracker = () => {
       else if (importReview) setImportReview(null);
       else if (showAuthModal) closeAuthModal();
       else if (showExitConfirm) setShowExitConfirm(false);
-      else if (showPRModal) {
-        setShowPRModal(false);
-        setNewPRs([]);
-        setPrTMSaved({});
-        if (tmSuggestions.length > 0) {
-          setShowTMSuggestModal(true);
-        } else {
-          setPrefilled(false);
-          setView('calendar');
-        }
-      } else if (showOnboarding) {
+      else if (showPRModal) closePRModal();
+      else if (showOnboarding) {
         setShowOnboarding(false);
         localStorage.setItem('onboarding-complete', 'true');
       } else if (showRolloverModal) {
@@ -2431,13 +2626,7 @@ const WorkoutTracker = () => {
         setRolloverSelected({});
         setRolloverEdits({});
         setRolloverUntrained(0);
-      } else if (showTMSuggestModal) {
-        setShowTMSuggestModal(false);
-        setTmSuggestions([]);
-        setTmSuggestSelected({});
-        setPrefilled(false);
-        setView('calendar');
-      }
+      } else if (showTMSuggestModal) closeTMSuggestModal();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -2558,7 +2747,7 @@ const WorkoutTracker = () => {
         {(authLoading || !dataLoaded) ? (
           <div className="flex flex-col items-center justify-center py-20 gap-3" role="status" aria-live="polite">
             <RefreshCw className="w-9 h-9 text-emerald-400 animate-spin" aria-hidden="true" />
-            <p className="text-gray-400 text-sm">{authLoading ? 'Checking sign-inâ€¦' : 'Syncing your workoutsâ€¦'}</p>
+            <p className="text-gray-400 text-sm">{authLoading ? 'Checking sign-in...' : 'Syncing your workouts...'}</p>
           </div>
         ) : (
         <>
@@ -2781,52 +2970,8 @@ const WorkoutTracker = () => {
 
       {/* Save outcome. Success auto-clears; an error stays until dismissed: a failed save is
           exactly the case where a toast that disappears would leave the user thinking it worked. */}
-      {importNotice && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md" data-testid="import-notice">
-          <div
-            role={importNotice.kind === 'error' ? 'alert' : 'status'}
-            className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
-              importNotice.kind === 'success'
-                ? 'bg-emerald-950/95 border-emerald-700 text-emerald-200'
-                : 'bg-red-950/95 border-red-700 text-red-200'
-            }`}
-          >
-            {importNotice.kind === 'success'
-              ? <Check className="w-5 h-5 shrink-0 mt-0.5" />
-              : <X className="w-5 h-5 shrink-0 mt-0.5" />}
-            <span className="text-sm flex-1">{importNotice.message}</span>
-            <button
-              onClick={() => setImportNotice(null)}
-              className="shrink-0 text-current opacity-60 hover:opacity-100"
-              title="Dismiss"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {saveNotice && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 w-full max-w-md">
-          <div className={`flex items-start gap-3 p-3 rounded-lg border shadow-lg ${
-            saveNotice.kind === 'success'
-              ? 'bg-emerald-950/95 border-emerald-700 text-emerald-200'
-              : 'bg-red-950/95 border-red-700 text-red-200'
-          }`}>
-            {saveNotice.kind === 'success'
-              ? <Check className="w-5 h-5 shrink-0 mt-0.5" />
-              : <X className="w-5 h-5 shrink-0 mt-0.5" />}
-            <span className="text-sm flex-1">{saveNotice.message}</span>
-            <button
-              onClick={() => setSaveNotice(null)}
-              className="shrink-0 text-current opacity-60 hover:opacity-100"
-              title="Dismiss"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      <NoticeToast notice={importNotice} onDismiss={() => setImportNotice(null)} testId="import-notice" />
+      <NoticeToast notice={saveNotice} onDismiss={() => setSaveNotice(null)} />
 
       {showExitConfirm && (
         <ExitConfirmModal
@@ -2834,6 +2979,7 @@ const WorkoutTracker = () => {
           onClose={() => setShowExitConfirm(false)}
           onSavePlan={() => { setShowExitConfirm(false); handleSavePlan(); }}
           onLeaveKeepDraft={() => {
+            flushPendingDraft();
             setShowExitConfirm(false);
             setPrefilled(false);
             setView('calendar');
@@ -2854,21 +3000,11 @@ const WorkoutTracker = () => {
           trainingMaxes={trainingMaxes}
           prTMSaved={prTMSaved}
           onSavePRAsTM={(pr, idx) => {
-            const existingPct = trainingMaxes[pr.exerciseName]?.trainingMaxPercent || DEFAULT_TM_PERCENT;
+            const existingPct = lookupTrainingMax(pr.exerciseName)?.trainingMaxPercent || DEFAULT_TM_PERCENT;
             saveTrainingMax(pr.exerciseName, pr.value, existingPct);
             setPrTMSaved(prev => ({ ...prev, [idx]: true }));
           }}
-          onContinue={() => {
-            setShowPRModal(false);
-            setNewPRs([]);
-            setPrTMSaved({});
-            if (tmSuggestions.length > 0) {
-              setShowTMSuggestModal(true);
-            } else {
-              setPrefilled(false);
-              setView('calendar');
-            }
-          }}
+          onContinue={closePRModal}
         />
       )}
 
@@ -2877,22 +3013,12 @@ const WorkoutTracker = () => {
           tmSuggestions={tmSuggestions}
           tmSuggestSelected={tmSuggestSelected}
           setTmSuggestSelected={setTmSuggestSelected}
-          onSkip={() => {
-            setShowTMSuggestModal(false);
-            setTmSuggestions([]);
-            setTmSuggestSelected({});
-            setPrefilled(false);
-            setView('calendar');
-          }}
+          onSkip={closeTMSuggestModal}
           onApply={() => {
             tmSuggestions.forEach((s, idx) => {
               if (tmSuggestSelected[idx]) saveTrainingMax(s.targetKey, s.suggestedTrue1RM, s.pct);
             });
-            setShowTMSuggestModal(false);
-            setTmSuggestions([]);
-            setTmSuggestSelected({});
-            setPrefilled(false);
-            setView('calendar');
+            closeTMSuggestModal();
           }}
         />
       )}

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Plus, Edit3, Trash2, GripVertical, X, Download, Upload } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Plus, Edit3, Trash2, GripVertical, X, Download, Upload, ArrowUp, ArrowDown } from 'lucide-react';
 import { ALL_DAYS, createEmptyBlock } from '../starterTemplates.js';
 import { resolveTMKey } from '../prEngine.js';
 
@@ -21,7 +21,39 @@ export function TemplateView({
 }) {
   const [draggedTemplateEx, setDraggedTemplateEx] = useState(null);
   const [dragOverTemplateEx, setDragOverTemplateEx] = useState(null);
+  const blockWeeks = blocks[0]?.weeks || 4;
+  const [weeksDraft, setWeeksDraft] = useState(String(blockWeeks));
   const tmKeys = Object.keys(trainingMaxes);
+  const existingDays = Object.keys(blocks[0]?.template || {});
+  const allDaysAdded = ALL_DAYS.every((d) => existingDays.includes(d));
+
+  useEffect(() => {
+    setWeeksDraft(String(blockWeeks));
+  }, [blockWeeks]);
+
+  const remapExpandedAfterReorder = (dayKey, fromIdx, toIdx) => {
+    setExpandedTemplateItem((prev) => {
+      if (!prev || !prev.startsWith(`${dayKey}-`)) return prev;
+      const prevIdx = parseInt(prev.slice(dayKey.length + 1), 10);
+      if (!Number.isFinite(prevIdx)) return prev;
+      if (prevIdx === fromIdx) return `${dayKey}-${toIdx}`;
+      if (fromIdx < prevIdx && toIdx >= prevIdx) return `${dayKey}-${prevIdx - 1}`;
+      if (fromIdx > prevIdx && toIdx <= prevIdx) return `${dayKey}-${prevIdx + 1}`;
+      return prev;
+    });
+  };
+
+  const moveTemplateExercise = (dayKey, fromIdx, delta) => {
+    const dayExs = blocks[0]?.template?.[dayKey]?.exercises || [];
+    const toIdx = fromIdx + delta;
+    if (toIdx < 0 || toIdx >= dayExs.length) return;
+    updateTemplateBlock((b) => {
+      const exList = b.template[dayKey].exercises;
+      const [moved] = exList.splice(fromIdx, 1);
+      exList.splice(toIdx, 0, moved);
+    });
+    remapExpandedAfterReorder(dayKey, fromIdx, toIdx);
+  };
 
   return (
     <div className="space-y-6">
@@ -51,13 +83,26 @@ export function TemplateView({
               type="number"
               min="1"
               max="52"
-              value={blocks[0]?.weeks || 4}
+              value={weeksDraft}
               onChange={(e) => {
-                const raw = parseInt(e.target.value, 10);
-                const weeks = Number.isFinite(raw) ? Math.max(1, Math.min(52, raw)) : 4;
-                updateTemplateBlock((b) => { b.weeks = weeks; });
+                const val = e.target.value;
+                setWeeksDraft(val);
+                if (val === '') return;
+                const parsed = parseInt(val, 10);
+                if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 52) {
+                  updateTemplateBlock((b) => { b.weeks = parsed; });
+                }
               }}
-              className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
+              onBlur={() => {
+                const parsed = parseInt(weeksDraft, 10);
+                const clamped = Number.isFinite(parsed) ? Math.max(1, Math.min(52, parsed)) : blockWeeks;
+                setWeeksDraft(String(clamped));
+                if (clamped !== blockWeeks) {
+                  updateTemplateBlock((b) => { b.weeks = clamped; });
+                }
+              }}
+              aria-label="Number of Weeks"
+              className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
             />
           </div>
         </div>
@@ -68,16 +113,19 @@ export function TemplateView({
         <div className="flex items-center justify-between">
           <h3 className="font-semibold text-gray-100">Workout Days</h3>
           <button
+            type="button"
+            disabled={allDaysAdded}
+            title={allDaysAdded ? 'All 7 days are already in this template' : 'Add a workout day'}
             onClick={() => {
               updateTemplateBlock((b) => {
-                const existingDays = Object.keys(b.template);
-                const availableDays = ALL_DAYS.filter((d) => !existingDays.includes(d));
+                const currentDays = Object.keys(b.template);
+                const availableDays = ALL_DAYS.filter((d) => !currentDays.includes(d));
                 if (availableDays.length > 0) {
                   b.template[availableDays[0]] = { name: 'New Workout', exercises: [] };
                 }
               });
             }}
-            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm flex items-center gap-2"
+            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-sm flex items-center gap-2"
           >
             <Plus className="w-4 h-4" />
             Add Day
@@ -103,14 +151,17 @@ export function TemplateView({
                           const val = e.target.value;
                           updateTemplateBlock((b) => { b.template[dayKey].name = val; });
                         }}
-                        className="text-sm text-gray-400 bg-transparent border-none outline-none mt-0.5 w-full"
+                        aria-label={`${dayKey} workout name`}
+                        className="text-sm text-gray-400 bg-transparent border-none outline-none rounded px-1 -mx-1 focus:outline-none focus:ring-2 focus:ring-emerald-500/60 focus:bg-gray-700/50 mt-0.5 w-full"
                         placeholder="Workout name"
                       />
                     </div>
                     <button
+                      type="button"
                       onClick={() => {
                         if (window.confirm(`Remove ${dayKey.charAt(0).toUpperCase() + dayKey.slice(1)} from template?`)) {
                           updateTemplateBlock((b) => { delete b.template[dayKey]; });
+                          setExpandedTemplateItem((prev) => (prev && prev.startsWith(`${dayKey}-`) ? null : prev));
                         }
                       }}
                       className="ml-3 p-2 text-red-400 hover:bg-red-600/20 rounded-lg"
@@ -152,6 +203,7 @@ export function TemplateView({
                               const [moved] = exList.splice(fromIdx, 1);
                               exList.splice(exIdx, 0, moved);
                             });
+                            remapExpandedAfterReorder(dayKey, fromIdx, exIdx);
                             setDraggedTemplateEx(null);
                             setDragOverTemplateEx(null);
                           }}
@@ -165,7 +217,29 @@ export function TemplateView({
                           }`}
                         >
                           <div className="flex items-center gap-2 mb-2">
-                            <GripVertical size={16} className="text-gray-500 cursor-grab flex-shrink-0" title="Drag to reorder" />
+                            <GripVertical size={16} className="hidden md:block text-gray-500 cursor-grab flex-shrink-0" title="Drag to reorder" />
+                            <div className="flex flex-col shrink-0 md:hidden">
+                              <button
+                                type="button"
+                                onClick={() => moveTemplateExercise(dayKey, exIdx, -1)}
+                                disabled={exIdx === 0}
+                                className="p-0.5 text-gray-500 hover:text-gray-200 disabled:opacity-20 disabled:pointer-events-none"
+                                title="Move up"
+                                aria-label={`Move ${exercise.name || 'exercise'} up`}
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => moveTemplateExercise(dayKey, exIdx, 1)}
+                                disabled={exIdx === dayData.exercises.length - 1}
+                                className="p-0.5 text-gray-500 hover:text-gray-200 disabled:opacity-20 disabled:pointer-events-none"
+                                title="Move down"
+                                aria-label={`Move ${exercise.name || 'exercise'} down`}
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                             <input
                               type="text"
                               value={exercise.name}
@@ -173,20 +247,32 @@ export function TemplateView({
                                 const val = e.target.value;
                                 updateTemplateBlock((b) => { b.template[dayKey].exercises[exIdx].name = val; });
                               }}
-                              className="flex-1 text-sm font-medium text-gray-100 bg-transparent border-none outline-none"
+                              aria-label={`Exercise ${exIdx + 1} name`}
+                              className="flex-1 min-w-0 text-sm font-medium text-gray-100 bg-transparent border-none outline-none rounded px-1 -mx-1 focus:outline-none focus:ring-2 focus:ring-emerald-500/60 focus:bg-gray-700/50"
                               placeholder="Exercise name"
                             />
                             <button
+                              type="button"
+                              aria-expanded={isExpanded}
                               onClick={() => setExpandedTemplateItem(isExpanded ? null : itemKey)}
                               className="text-xs text-gray-400 hover:text-gray-200 px-2 py-0.5 rounded bg-gray-700/50 shrink-0"
                             >
                               {isExpanded ? 'Done' : 'Edit'}
                             </button>
                             <button
+                              type="button"
                               onClick={() => {
                                 if (!window.confirm(`Remove "${exercise.name || 'this exercise'}" from the template?`)) return;
                                 updateTemplateBlock((b) => {
                                   b.template[dayKey].exercises = b.template[dayKey].exercises.filter((_, i) => i !== exIdx);
+                                });
+                                setExpandedTemplateItem((prev) => {
+                                  if (!prev || !prev.startsWith(`${dayKey}-`)) return prev;
+                                  const prevIdx = parseInt(prev.slice(dayKey.length + 1), 10);
+                                  if (!Number.isFinite(prevIdx)) return prev;
+                                  if (prevIdx === exIdx) return null;
+                                  if (prevIdx > exIdx) return `${dayKey}-${prevIdx - 1}`;
+                                  return prev;
                                 });
                               }}
                               className="text-red-400 hover:bg-red-600/20 rounded p-0.5 shrink-0"
@@ -256,17 +342,20 @@ export function TemplateView({
                                   <label className="text-xs text-gray-500 flex items-center gap-1" title="Percentage of Training Max: auto-fills weight when you open this workout">% of TM</label>
                                   <input
                                     type="number"
+                                    step="any"
+                                    inputMode="decimal"
                                     min="50"
                                     max="110"
                                     placeholder="-"
                                     value={exercise.percentage || ''}
                                     onChange={(e) => {
                                       const val = e.target.value;
+                                      const parsed = parseFloat(val);
                                       updateTemplateBlock((b) => {
-                                        b.template[dayKey].exercises[exIdx].percentage = val ? parseInt(val, 10) : undefined;
+                                        b.template[dayKey].exercises[exIdx].percentage = val && Number.isFinite(parsed) ? parsed : undefined;
                                       });
                                     }}
-                                    className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm"
+                                    className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
                                   />
                                   {(() => {
                                     const tm = lookupTrainingMax(exercise.tmLink || exercise.name);
@@ -290,6 +379,7 @@ export function TemplateView({
                                         <div className="flex items-center gap-1.5 mt-1">
                                           <span className="text-xs text-purple-400/70">Similar TM: {fuzzyKey}</span>
                                           <button
+                                            type="button"
                                             onClick={() => {
                                               updateTemplateBlock((b) => { b.template[dayKey].exercises[exIdx].tmLink = fuzzyKey; });
                                             }}
@@ -336,6 +426,7 @@ export function TemplateView({
                             <div className="flex items-center justify-between mb-1.5">
                               <span className="text-xs text-gray-400">Weekly progression</span>
                               <button
+                                type="button"
                                 onClick={() => {
                                   updateTemplateBlock((b) => {
                                     const target = b.template[dayKey].exercises[exIdx];
@@ -364,35 +455,40 @@ export function TemplateView({
                                 <span className="text-gray-500">Wk {entry.week}</span>
                                 <input
                                   type="number"
+                                  step="any"
                                   value={entry.percentage}
                                   placeholder="-"
                                   inputMode="decimal"
+                                  aria-label={`Week ${entry.week} percentage of TM`}
                                   onChange={(e) => {
-                                    const val = e.target.value ? parseFloat(e.target.value) : '';
+                                    const parsed = parseFloat(e.target.value);
+                                    const val = e.target.value && Number.isFinite(parsed) ? parsed : '';
                                     updateTemplateBlock((b) => { b.template[dayKey].exercises[exIdx].weeklyProgression[wIdx].percentage = val; });
                                   }}
-                                  className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
+                                  className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
                                 />
                                 <input
                                   type="text"
                                   value={entry.sets}
                                   placeholder="-"
                                   inputMode="decimal"
+                                  aria-label={`Week ${entry.week} sets`}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     updateTemplateBlock((b) => { b.template[dayKey].exercises[exIdx].weeklyProgression[wIdx].sets = val; });
                                   }}
-                                  className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
+                                  className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
                                 />
                                 <input
                                   type="text"
                                   value={entry.reps}
                                   placeholder="-"
+                                  aria-label={`Week ${entry.week} reps`}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     updateTemplateBlock((b) => { b.template[dayKey].exercises[exIdx].weeklyProgression[wIdx].reps = val; });
                                   }}
-                                  className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100"
+                                  className="w-full px-1 py-0.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
                                 />
                                 <span className="whitespace-nowrap">
                                   {(() => {
@@ -405,6 +501,7 @@ export function TemplateView({
                                   })()}
                                 </span>
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     updateTemplateBlock((b) => {
                                       b.template[dayKey].exercises[exIdx].weeklyProgression =
@@ -426,6 +523,7 @@ export function TemplateView({
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => {
                       const nextIdx = dayData.exercises.length;
                       updateTemplateBlock((b) => {
@@ -447,6 +545,7 @@ export function TemplateView({
       {/* Backup & Reset */}
       <div className="pt-4 border-t border-gray-700 flex flex-wrap gap-3">
         <button
+          type="button"
           onClick={onExportData}
           className="flex items-center gap-2 px-4 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 rounded-lg text-sm"
           title="Download a JSON backup of all your data"
@@ -468,6 +567,7 @@ export function TemplateView({
           />
         </label>
         <button
+          type="button"
           onClick={() => {
             if (window.confirm('Reset template to default? This will clear all your custom workout days and exercises.')) {
               onResetTemplate(createEmptyBlock());
@@ -478,6 +578,7 @@ export function TemplateView({
           Reset to Default Template
         </button>
         <button
+          type="button"
           onClick={() => {
             if (window.confirm('Full reset? This will clear all workout logs, your template, and training maxes: but keep your personal records (PRs). This cannot be undone.')) {
               onFullReset();

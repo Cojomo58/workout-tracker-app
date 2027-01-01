@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Plus,
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   performedSets,
   todayLocalISO,
   paceUnitLabel,
+  calculateBarbellPlates,
 } from '../workoutPure.js';
 import {
   formatSecondsToTime,
@@ -82,6 +83,30 @@ function emptySetForType(type) {
   if (type === 'tabata') return { rounds: '', workSeconds: '20', restSeconds: '10', calories: '' };
   if (type === 'bodyweight') return { reps: '', holdTime: '' };
   return { weight: '', reps: '' };
+}
+
+function remapIndexMapAfterMove(map, fromIdx, toIdx) {
+  const next = {};
+  Object.entries(map).forEach(([k, v]) => {
+    if (!v) return;
+    const i = Number(k);
+    if (i === fromIdx) next[toIdx] = v;
+    else if (fromIdx < i && toIdx >= i) next[i - 1] = v;
+    else if (fromIdx > i && toIdx <= i) next[i + 1] = v;
+    else next[i] = v;
+  });
+  return next;
+}
+
+function remapIndexMapAfterRemove(map, removeIdx) {
+  const next = {};
+  Object.entries(map).forEach(([k, v]) => {
+    if (!v) return;
+    const i = Number(k);
+    if (i === removeIdx) return;
+    next[i > removeIdx ? i - 1 : i] = v;
+  });
+  return next;
 }
 
 function ExerciseSummary({ exercise, currentVolume, volumeChange }) {
@@ -260,9 +285,41 @@ export function LogView({
   timeAgo,
   onRequestClose,
 }) {
+  const [plateCalcOpen, setPlateCalcOpen] = useState({});
+  const [openNotesMap, setOpenNotesMap] = useState({});
+  const copiedNoteOriginRef = useRef({});
+
+  useEffect(() => {
+    setPlateCalcOpen({});
+    setOpenNotesMap({});
+    copiedNoteOriginRef.current = {};
+  }, [currentLogKey]);
+
+  const handleMoveExercise = (exIdx, delta) => {
+    const toIdx = exIdx + delta;
+    if (toIdx < 0 || toIdx >= exercises.length) return;
+    moveExercise(exIdx, delta);
+    setPlateCalcOpen((prev) => remapIndexMapAfterMove(prev, exIdx, toIdx));
+    setOpenNotesMap((prev) => remapIndexMapAfterMove(prev, exIdx, toIdx));
+    copiedNoteOriginRef.current = remapIndexMapAfterMove(copiedNoteOriginRef.current, exIdx, toIdx);
+  };
+
+  const applyExerciseNameChange = (exIdx, nextName) => {
+    const copiedOrigin = copiedNoteOriginRef.current[exIdx];
+    const nextNorm = nextName.trim().toLowerCase();
+    updateExercise(exIdx, (ex) => {
+      if (copiedOrigin && copiedOrigin.name !== nextNorm && ex.notes === copiedOrigin.note) {
+        ex.notes = '';
+        delete copiedNoteOriginRef.current[exIdx];
+      }
+      ex.name = nextName;
+    });
+  };
+
   const prevWeekKey = currentWeek > 1 ? `block${currentBlock}-week${currentWeek - 1}-${selectedDay}` : null;
   const prevWeekLog = prevWeekKey ? workoutLogs[prevWeekKey] : null;
   const templateExercises = template[selectedDay]?.exercises || [];
+  const showFooterRestTimer = !!(restTimer && (restTimer.exIdx !== expandedExIdx || restTimer.setIdx == null));
 
   return (
     <div className="space-y-6">
@@ -276,6 +333,7 @@ export function LogView({
           </p>
         </div>
         <button
+          type="button"
           onClick={onRequestClose}
           className="p-2 rounded-lg hover:bg-gray-700 text-gray-300"
           title="Close (draft autosaves)"
@@ -294,6 +352,7 @@ export function LogView({
             </span>
           </div>
           <button
+            type="button"
             onClick={() => {
               deleteDraft(currentLogKey);
               setDraftBanner(null);
@@ -317,6 +376,7 @@ export function LogView({
             </span>
           </div>
           <button
+            type="button"
             onClick={() => {
               deletePlan(currentBlock, currentWeek, selectedDay);
               setPlanBanner(null);
@@ -366,6 +426,7 @@ export function LogView({
             </span>
           </div>
           <button
+            type="button"
             onClick={() => {
               const workout = template[selectedDay];
               setExercises(buildExercisesFromTemplate(workout, currentWeek));
@@ -388,6 +449,7 @@ export function LogView({
             </span>
           </div>
           <button
+            type="button"
             onClick={() => {
               setExercises(prevWeekLog.exercises.map((ex) => {
                 const exType = ex.type || 'strength';
@@ -463,6 +525,9 @@ export function LogView({
                   if (fromIdx > prev && exIdx <= prev) return prev + 1;
                   return prev;
                 });
+                setPlateCalcOpen((prev) => remapIndexMapAfterMove(prev, fromIdx, exIdx));
+                setOpenNotesMap((prev) => remapIndexMapAfterMove(prev, fromIdx, exIdx));
+                copiedNoteOriginRef.current = remapIndexMapAfterMove(copiedNoteOriginRef.current, fromIdx, exIdx);
                 setDraggedExIdx(null);
                 setDragOverExIdx(null);
               }}
@@ -473,7 +538,7 @@ export function LogView({
                 <div className="flex flex-col shrink-0 md:hidden">
                   <button
                     type="button"
-                    onClick={() => moveExercise(exIdx, -1)}
+                    onClick={() => handleMoveExercise(exIdx, -1)}
                     disabled={exIdx === 0}
                     className="p-0.5 text-gray-500 hover:text-gray-200 disabled:opacity-20 disabled:pointer-events-none"
                     title="Move up"
@@ -483,7 +548,7 @@ export function LogView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => moveExercise(exIdx, 1)}
+                    onClick={() => handleMoveExercise(exIdx, 1)}
                     disabled={exIdx === exercises.length - 1}
                     className="p-0.5 text-gray-500 hover:text-gray-200 disabled:opacity-20 disabled:pointer-events-none"
                     title="Move down"
@@ -494,6 +559,7 @@ export function LogView({
                 </div>
                 <button
                   type="button"
+                  aria-expanded={isExpanded}
                   onClick={() => setExpandedExIdx(isExpanded ? null : exIdx)}
                   className="flex-1 min-w-0 flex items-center gap-2 text-left"
                 >
@@ -517,12 +583,7 @@ export function LogView({
                       value={exercise.name}
                       onChange={(e) => {
                         const nextName = e.target.value;
-                        updateExercise(exIdx, (ex) => {
-                          if (ex.name.trim().toLowerCase() !== nextName.trim().toLowerCase()) {
-                            ex.notes = '';
-                          }
-                          ex.name = nextName;
-                        });
+                        applyExerciseNameChange(exIdx, nextName);
 
                         if (nextName.length >= 2) {
                           const results = fuse.search(nextName).slice(0, 5);
@@ -543,12 +604,7 @@ export function LogView({
                         } else if (e.key === 'Enter' && activeSuggestionIndex >= 0) {
                           e.preventDefault();
                           const pick = exerciseSuggestions[activeSuggestionIndex];
-                          updateExercise(exIdx, (ex) => {
-                            if (ex.name.trim().toLowerCase() !== pick.trim().toLowerCase()) {
-                              ex.notes = '';
-                            }
-                            ex.name = pick;
-                          });
+                          applyExerciseNameChange(exIdx, pick);
                           setExerciseSuggestions([]);
                         } else if (e.key === 'Escape') {
                           setExerciseSuggestions([]);
@@ -566,14 +622,10 @@ export function LogView({
                         {exerciseSuggestions.map((suggestion, idx) => (
                           <button
                             key={suggestion}
+                            type="button"
                             onMouseDown={(e) => {
                               e.preventDefault();
-                              updateExercise(exIdx, (ex) => {
-                                if (ex.name.trim().toLowerCase() !== suggestion.trim().toLowerCase()) {
-                                  ex.notes = '';
-                                }
-                                ex.name = suggestion;
-                              });
+                              applyExerciseNameChange(exIdx, suggestion);
                               setExerciseSuggestions([]);
                             }}
                             className={`w-full text-left px-3 py-2 text-gray-100 hover:bg-gray-700 ${
@@ -589,13 +641,23 @@ export function LogView({
 
                   <div className="flex items-center gap-2 flex-wrap mb-2">
                     <button
+                      type="button"
                       onClick={() => {
                         if (previousSession && previousSession.sets) {
                           const prevType = previousSession.type || 'strength';
+                          const copiedNote = previousSession.notes || '';
+                          if (copiedNote) {
+                            copiedNoteOriginRef.current[exIdx] = {
+                              name: String(exercise.name || '').trim().toLowerCase(),
+                              note: copiedNote,
+                            };
+                          } else {
+                            delete copiedNoteOriginRef.current[exIdx];
+                          }
                           updateExercise(exIdx, (ex) => {
                             ex.type = prevType;
                             ex.sets = previousSession.sets.map((s) => mapPreviousSetForType(prevType, s));
-                            ex.notes = previousSession.notes || '';
+                            ex.notes = copiedNote;
                           });
                         }
                       }}
@@ -605,7 +667,24 @@ export function LogView({
                     >
                       Copy Last
                     </button>
+                    {exType === 'strength' && (
+                      <button
+                        type="button"
+                        onClick={() => setPlateCalcOpen((prev) => ({ ...prev, [exIdx]: !prev[exIdx] }))}
+                        aria-pressed={!!plateCalcOpen[exIdx]}
+                        data-testid="toggle-plates"
+                        title="Toggle 45 lb barbell plate breakdown per side"
+                        className={`px-3 py-2 text-xs rounded-lg transition-colors whitespace-nowrap border ${
+                          plateCalcOpen[exIdx]
+                            ? 'bg-emerald-700/40 border-emerald-500 text-emerald-200'
+                            : 'bg-gray-700 hover:bg-gray-600 border-gray-600 text-gray-300'
+                        }`}
+                      >
+                        Plates
+                      </button>
+                    )}
                     <button
+                      type="button"
                       onClick={() => {
                         if (window.confirm(`Remove ${exercise.name}?`)) {
                           const newExercises = exercises.filter((_, idx) => idx !== exIdx);
@@ -616,6 +695,9 @@ export function LogView({
                             if (prev > exIdx) return prev - 1;
                             return prev;
                           });
+                          setPlateCalcOpen((prev) => remapIndexMapAfterRemove(prev, exIdx));
+                          setOpenNotesMap((prev) => remapIndexMapAfterRemove(prev, exIdx));
+                          copiedNoteOriginRef.current = remapIndexMapAfterRemove(copiedNoteOriginRef.current, exIdx);
                         }
                       }}
                       className="p-2 bg-red-600/20 hover:bg-red-600/30 text-red-400 rounded-lg transition-colors"
@@ -637,13 +719,9 @@ export function LogView({
                           Similar to existing <span className="font-semibold">"{similar.name}"</span>: same exercise?
                         </span>
                         <button
+                          type="button"
                           onClick={() => {
-                            updateExercise(exIdx, (ex) => {
-                              if (ex.name.trim().toLowerCase() !== similar.name.trim().toLowerCase()) {
-                                ex.notes = '';
-                              }
-                              ex.name = similar.name;
-                            });
+                            applyExerciseNameChange(exIdx, similar.name);
                             setExerciseSuggestions([]);
                           }}
                           className="px-2 py-0.5 bg-amber-600 hover:bg-amber-500 text-white rounded font-medium"
@@ -668,6 +746,7 @@ export function LogView({
                       return (
                         <button
                           key={key}
+                          type="button"
                           onClick={() => {
                             if (isActive) return;
                             if (setsHaveData(exercise.sets, currentType)) {
@@ -694,6 +773,7 @@ export function LogView({
                       <span className="text-xs text-orange-300">Switching type will clear {exercise.sets.length} set{exercise.sets.length !== 1 ? 's' : ''}. Continue?</span>
                       <div className="flex gap-2 shrink-0">
                         <button
+                          type="button"
                           onClick={() => {
                             const newType = exercise.pendingTypeChange;
                             updateExercise(exIdx, (ex) => {
@@ -707,6 +787,7 @@ export function LogView({
                           Confirm
                         </button>
                         <button
+                          type="button"
                           onClick={() => {
                             updateExercise(exIdx, (ex) => { ex.pendingTypeChange = null; });
                           }}
@@ -726,17 +807,38 @@ export function LogView({
                         <ExerciseTypeBadge type={previousSession.type || 'strength'} />
                       </div>
                       <div className="flex gap-2 flex-wrap">
-                        {previousSession.sets?.map((prevSet, idx) => (
-                          <span key={idx} className="text-xs text-gray-300 bg-gray-700/50 px-2 py-1 rounded">
-                            {(previousSession.type || 'strength') === 'cardio'
-                              ? `${prevSet.distance || '?'} ${paceUnitLabel(prevSet.unit)} in ${prevSet.time || '?'}`
-                              : (previousSession.type || 'strength') === 'tabata'
-                                ? `${prevSet.rounds || '?'} rounds @ ${prevSet.workSeconds || '20'}s/${prevSet.restSeconds || '10'}s${prevSet.calories ? ` • ${prevSet.calories} kcal` : ''}`
-                                : (previousSession.type || 'strength') === 'bodyweight'
-                                  ? `${prevSet.reps ? `${prevSet.reps} reps` : ''}${prevSet.reps && prevSet.holdTime ? ' • ' : ''}${prevSet.holdTime ? `${prevSet.holdTime}s hold` : ''}`
-                                  : `${prevSet.weight || '?'}lb × ${prevSet.reps || '?'}`}
-                          </span>
-                        ))}
+                        {(previousSession.sets || []).map((prevSet, idx) => {
+                          const prevType = previousSession.type || 'strength';
+                          let label = '';
+                          if (prevType === 'cardio') {
+                            const dist = prevSet.distance && String(prevSet.distance).trim();
+                            const time = prevSet.time && String(prevSet.time).trim();
+                            if (dist && time) label = `${dist} ${paceUnitLabel(prevSet.unit)} in ${time}`;
+                            else if (dist) label = `${dist} ${paceUnitLabel(prevSet.unit)}`;
+                            else if (time) label = time;
+                          } else if (prevType === 'tabata') {
+                            if (prevSet.rounds && String(prevSet.rounds).trim()) {
+                              label = `${prevSet.rounds} rounds @ ${prevSet.workSeconds || '20'}s/${prevSet.restSeconds || '10'}s${prevSet.calories ? ` • ${prevSet.calories} kcal` : ''}`;
+                            }
+                          } else if (prevType === 'bodyweight') {
+                            const parts = [];
+                            if (prevSet.reps && String(prevSet.reps).trim()) parts.push(`${prevSet.reps} reps`);
+                            if (prevSet.holdTime && String(prevSet.holdTime).trim()) parts.push(`${prevSet.holdTime}s hold`);
+                            label = parts.join(' • ');
+                          } else {
+                            const w = prevSet.weight && String(prevSet.weight).trim();
+                            const r = prevSet.reps && String(prevSet.reps).trim();
+                            if (w && r) label = `${w}lb × ${r}`;
+                            else if (w) label = `${w}lb`;
+                            else if (r) label = `${r} reps`;
+                          }
+                          if (!label) return null;
+                          return (
+                            <span key={idx} className="text-xs text-gray-300 bg-gray-700/50 px-2 py-1 rounded">
+                              {label}
+                            </span>
+                          );
+                        })}
                       </div>
                       {(previousSession.type || 'strength') === 'strength' && (
                         <div className="text-xs text-gray-400 mt-2" title="Total weight × reps for this exercise">
@@ -779,7 +881,7 @@ export function LogView({
                             title="RPE (rate of perceived exertion)"
                             aria-label={`Set ${setIdx + 1} RPE`}
                           >
-                            <option value=""></option>
+                            <option value="">RPE</option>
                             {['5', '5.5', '6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10'].map((v) => (
                               <option key={v} value={v}>{v}</option>
                             ))}
@@ -801,9 +903,11 @@ export function LogView({
                       ) : null;
 
                       if (exerciseType === 'cardio') {
+                        const distNum = parseFloat(set.distance);
+                        const timeSec = parseTimeToSeconds(set.time);
                         return (
-                          <div key={setIdx} className={`space-y-1 ${set.completed ? 'border-l-2 border-emerald-500 pl-1.5 -ml-1.5' : ''}`}>
-                            <div className={`grid grid-cols-[2.25rem_1fr_3.25rem_5rem_2rem] gap-2 items-center ${set.completed ? 'opacity-60' : ''}`}>
+                          <div key={setIdx} className={`space-y-1.5 ${set.completed ? 'border-l-2 border-emerald-500 pl-1.5 -ml-1.5' : ''}`}>
+                            <div className={`grid grid-cols-[2.25rem_1fr_4rem_2rem] gap-2 items-center ${set.completed ? 'opacity-60' : ''}`}>
                               <button
                                 type="button"
                                 onClick={() => toggleSetCompleted(exIdx, setIdx)}
@@ -825,26 +929,16 @@ export function LogView({
                                   const val = e.target.value;
                                   updateExerciseSet(exIdx, setIdx, (s) => { s.unit = val; });
                                 }}
-                                className="h-11 px-1 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm min-w-0"
+                                className="h-11 px-1.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-sm min-w-0"
                                 aria-label={`Entry ${setIdx + 1} unit`}
                               >
                                 <option value="miles">mi</option>
                                 <option value="km">km</option>
                                 <option value="meters">m</option>
                               </select>
-                              <input
-                                type="text"
-                                placeholder="MM:SS"
-                                value={set.time || ''}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  updateExerciseSet(exIdx, setIdx, (s) => { s.time = val; });
-                                }}
-                                className="h-11 px-2 min-w-0 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-center"
-                                aria-label={`Entry ${setIdx + 1} time`}
-                              />
                               {exercise.sets.length > 1 ? (
                                 <button
+                                  type="button"
                                   onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                   className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                   title="Remove entry"
@@ -854,13 +948,24 @@ export function LogView({
                                 </button>
                               ) : <span />}
                             </div>
-                            {set.distance && set.time && (
-                              <div className="pl-11">
+                            <div className={`pl-11 flex items-center gap-2 flex-wrap ${set.completed ? 'opacity-60' : ''}`}>
+                              <input
+                                type="text"
+                                placeholder="MM:SS"
+                                value={set.time || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  updateExerciseSet(exIdx, setIdx, (s) => { s.time = val; });
+                                }}
+                                className="h-10 w-28 sm:w-32 px-2.5 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 text-center text-sm"
+                                aria-label={`Entry ${setIdx + 1} time`}
+                              />
+                              {distNum > 0 && timeSec > 0 && (
                                 <span className="text-xs text-cyan-400 bg-cyan-950/30 px-2 py-1 rounded">
-                                  {calculatePace(parseTimeToSeconds(set.time), parseFloat(set.distance))}/{paceUnitLabel(set.unit)}
+                                  {calculatePace(timeSec, distNum)}/{paceUnitLabel(set.unit)}
                                 </span>
-                              </div>
-                            )}
+                              )}
+                            </div>
                             {inlineRestBar}
                           </div>
                         );
@@ -894,6 +999,7 @@ export function LogView({
                               />
                               {exercise.sets.length > 1 ? (
                                 <button
+                                  type="button"
                                   onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                   className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                   title="Remove set"
@@ -915,8 +1021,12 @@ export function LogView({
                       }
 
                       if (exerciseType === 'tabata') {
-                        const totalSeconds = set.rounds
-                          ? (parseInt(set.rounds, 10) * (parseInt(set.workSeconds || 20, 10) + parseInt(set.restSeconds || 10, 10)) - parseInt(set.restSeconds || 10, 10))
+                        const roundsNum = parseInt(set.rounds, 10);
+                        const workSec = set.workSeconds === '' ? 0 : parseInt(set.workSeconds ?? '20', 10);
+                        const restSec = set.restSeconds === '' ? 0 : parseInt(set.restSeconds ?? '10', 10);
+                        const safeRest = Number.isFinite(restSec) ? restSec : 0;
+                        const totalSeconds = Number.isFinite(roundsNum) && roundsNum > 0 && Number.isFinite(workSec) && workSec > 0
+                          ? (roundsNum * (workSec + safeRest) - safeRest)
                           : null;
                         return (
                           <div key={setIdx} className={`space-y-1.5 p-2 rounded-lg bg-gray-750/50 border ${set.completed ? 'border-emerald-600/50' : 'border-gray-700'}`}>
@@ -938,6 +1048,7 @@ export function LogView({
                               />
                               {exercise.sets.length > 1 ? (
                                 <button
+                                  type="button"
                                   onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                   className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                   title="Remove set"
@@ -947,16 +1058,16 @@ export function LogView({
                                 </button>
                               ) : <span />}
                             </div>
-                            <div className="grid grid-cols-3 gap-2 pl-11">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pl-11">
                               <NumberField
-                                value={set.workSeconds || '20'}
+                                value={set.workSeconds ?? '20'}
                                 onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.workSeconds = v; })}
                                 step={5}
                                 placeholder="Work(s)"
                                 ariaLabel={`Set ${setIdx + 1} work seconds`}
                               />
                               <NumberField
-                                value={set.restSeconds || '10'}
+                                value={set.restSeconds ?? '10'}
                                 onChange={(v) => updateExerciseSet(exIdx, setIdx, (s) => { s.restSeconds = v; })}
                                 step={5}
                                 placeholder="Rest(s)"
@@ -987,6 +1098,9 @@ export function LogView({
                       const tmBase = tmData?.trainingMax;
                       const wNum = parseFloat(set.weight);
                       const pctOfTM = (tmBase && wNum) ? (wNum / tmBase * 100).toFixed(1).replace(/\.0$/, '') : null;
+                      const plates = plateCalcOpen[exIdx] && Number.isFinite(wNum) && wNum >= 45
+                        ? calculateBarbellPlates(wNum)
+                        : null;
 
                       return (
                         <div key={setIdx} className={`space-y-0.5 ${set.completed ? 'border-l-2 border-emerald-500 pl-1.5 -ml-1.5' : ''}`}>
@@ -1019,6 +1133,7 @@ export function LogView({
                             />
                             {exercise.sets.length > 1 ? (
                               <button
+                                type="button"
                                 onClick={() => updateExercise(exIdx, (ex) => { ex.sets = ex.sets.filter((_, idx) => idx !== setIdx); })}
                                 className="p-1 hover:bg-red-600/20 text-red-400 rounded transition-colors justify-self-center"
                                 title="Remove set"
@@ -1046,32 +1161,52 @@ export function LogView({
                             {warmupRpeControls}
                             <span />
                           </div>
+                          {plates && (
+                            <div
+                              data-testid="plate-breakdown"
+                              className="pl-11 flex items-center gap-1.5 text-[11px] text-gray-400"
+                              title={`${plates.barWeight} lb bar`}
+                            >
+                              <span className="text-emerald-300 font-medium">
+                                {plates.barOnly
+                                  ? `${plates.barWeight} lb bar only`
+                                  : plates.perSide.length > 0
+                                    ? `${plates.perSide.join(' + ')} /side${plates.remainder > 0 ? ` (+${plates.remainder} micro)` : ''}`
+                                    : `+${plates.remainder} micro /side`}
+                              </span>
+                              {!plates.barOnly && (
+                                <span className="text-gray-500">({plates.barWeight} lb bar)</span>
+                              )}
+                            </div>
+                          )}
                           {inlineRestBar}
                         </div>
                       );
                     })}
 
                     <button
+                      type="button"
                       onClick={() => {
                         updateExercise(exIdx, (ex) => {
                           const exerciseType = ex.type || 'strength';
                           const lastSet = ex.sets[ex.sets.length - 1];
-                          if (exerciseType === 'bodyweight') {
-                            ex.sets.push({ reps: '', holdTime: '' });
-                          } else if (exerciseType === 'cardio') {
-                            ex.sets.push({ distance: '', time: '', unit: lastSet?.unit || 'miles' });
+                          const base = emptySetForType(exerciseType);
+                          if (exerciseType === 'cardio') {
+                            ex.sets.push({ ...base, unit: lastSet?.unit || base.unit });
                           } else if (exerciseType === 'tabata') {
                             ex.sets.push({
-                              rounds: '',
-                              workSeconds: lastSet?.workSeconds || '20',
-                              restSeconds: lastSet?.restSeconds || '10',
-                              calories: '',
+                              ...base,
+                              workSeconds: lastSet?.workSeconds || base.workSeconds,
+                              restSeconds: lastSet?.restSeconds || base.restSeconds,
                             });
-                          } else {
+                          } else if (exerciseType === 'strength') {
                             ex.sets.push({
+                              ...base,
                               weight: lastSet?.weight || '',
                               reps: lastSet?.reps || parseTargetReps(ex.templateReps) || '',
                             });
+                          } else {
+                            ex.sets.push(base);
                           }
                         });
                       }}
@@ -1088,18 +1223,24 @@ export function LogView({
                     volumeChange={volumeChange}
                   />
 
-                  {exercise.notes || exercise._notesOpen ? (
+                  {exercise.notes || openNotesMap[exIdx] ? (
                     <textarea
                       placeholder="Notes"
-                      autoFocus={exercise._notesOpen && !exercise.notes}
+                      autoFocus={!!openNotesMap[exIdx] && !exercise.notes}
                       value={exercise.notes || ''}
                       onChange={(e) => {
                         const val = e.target.value;
+                        delete copiedNoteOriginRef.current[exIdx];
                         updateExercise(exIdx, (ex) => { ex.notes = val; });
                       }}
                       onBlur={() => {
                         if (!exercise.notes) {
-                          updateExercise(exIdx, (ex) => { ex._notesOpen = false; });
+                          setOpenNotesMap((prev) => {
+                            if (!prev[exIdx]) return prev;
+                            const next = { ...prev };
+                            delete next[exIdx];
+                            return next;
+                          });
                         }
                       }}
                       className="w-full mt-3 px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-sm text-gray-100"
@@ -1107,7 +1248,8 @@ export function LogView({
                     />
                   ) : (
                     <button
-                      onClick={() => updateExercise(exIdx, (ex) => { ex._notesOpen = true; })}
+                      type="button"
+                      onClick={() => setOpenNotesMap((prev) => ({ ...prev, [exIdx]: true }))}
                       className="mt-3 text-xs text-gray-500 hover:text-gray-300 transition-colors"
                     >
                       + Add note
@@ -1120,18 +1262,20 @@ export function LogView({
         })}
 
         <button
+          type="button"
           onClick={() => {
-            setExercises((prev) => {
-              const next = [...prev, {
+            const nextIdx = exercises.length;
+            setExercises((prev) => [
+              ...prev,
+              {
                 name: 'New Exercise',
                 type: 'strength',
                 technique: '',
-                sets: [{ weight: '', reps: '' }, { weight: '', reps: '' }, { weight: '', reps: '' }],
+                sets: [emptySetForType('strength'), emptySetForType('strength'), emptySetForType('strength')],
                 notes: '',
-              }];
-              setExpandedExIdx(next.length - 1);
-              return next;
-            });
+              },
+            ]);
+            setExpandedExIdx(nextIdx);
           }}
           className="w-full py-3 px-4 bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg font-medium flex items-center justify-center gap-2"
         >
@@ -1143,6 +1287,7 @@ export function LogView({
       {!restTimer && expandedExIdx != null && exercises[expandedExIdx] && (
         <div className="flex items-center gap-2 flex-wrap">
           <button
+            type="button"
             onClick={() => startRestTimer(
               expandedExIdx,
               null,
@@ -1156,6 +1301,7 @@ export function LogView({
             Start Rest ({restDuration}s)
           </button>
           <button
+            type="button"
             onClick={() => adjustRestDuration(-15)}
             className="px-2 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-lg"
             title="Decrease default rest duration"
@@ -1163,6 +1309,7 @@ export function LogView({
             -15s
           </button>
           <button
+            type="button"
             onClick={() => adjustRestDuration(15)}
             className="px-2 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-lg"
             title="Increase default rest duration"
@@ -1173,45 +1320,50 @@ export function LogView({
       )}
 
       <div
-        className="sticky bottom-0 -mx-4 md:-mx-6 px-4 md:px-6 py-3 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex items-center gap-3"
+        className={`sticky bottom-0 -mx-4 md:-mx-6 px-4 md:px-6 py-3 bg-gray-900/95 backdrop-blur border-t border-gray-700 flex ${
+          showFooterRestTimer ? 'flex-col sm:flex-row sm:items-center gap-2 sm:gap-3' : 'items-center gap-3'
+        }`}
         style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
       >
-        <div className="flex flex-col text-[10px] sm:text-xs text-gray-500 shrink-0 min-w-0 leading-tight">
-          <span>
-            {(() => {
-              const totalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
-              const doneSets = exercises.reduce((sum, ex) => sum + ex.sets.filter((s) => s.completed).length, 0);
-              return totalSets > 0 ? `${doneSets}/${totalSets} sets` : null;
-            })()}
-          </span>
-          <DraftStatusLabel
-            draftSaving={draftSaving}
-            draftSavedAt={draftSavedAt}
-            timeAgo={timeAgo}
-          />
-        </div>
-
-        {restTimer && (restTimer.exIdx !== expandedExIdx || restTimer.setIdx == null) && (
-          <div className="min-w-0">
-            <RestTimerBar
-              minimal
-              endsAt={restTimer.endsAt}
-              remainingMs={restTimer.remainingMs}
-              running={restTimer.running}
-              label={restTimer.exName}
-              muted={restMuted}
-              onAdjust={adjustRestTimer}
-              onPauseResume={pauseResumeRestTimer}
-              onToggleMute={() => setRestMuted((m) => !m)}
-              onStop={stopRestTimer}
+        <div className={showFooterRestTimer ? 'flex items-center justify-between gap-2 sm:contents' : 'contents'}>
+          <div className="flex flex-col text-[10px] sm:text-xs text-gray-500 shrink-0 min-w-0 leading-tight">
+            <span>
+              {(() => {
+                const totalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+                const doneSets = exercises.reduce((sum, ex) => sum + ex.sets.filter((s) => s.completed).length, 0);
+                return totalSets > 0 ? `${doneSets}/${totalSets} sets` : null;
+              })()}
+            </span>
+            <DraftStatusLabel
+              draftSaving={draftSaving}
+              draftSavedAt={draftSavedAt}
+              timeAgo={timeAgo}
             />
           </div>
-        )}
 
-        <div className="flex-1 flex flex-col gap-1.5">
+          {showFooterRestTimer && (
+            <div className="min-w-0">
+              <RestTimerBar
+                minimal
+                endsAt={restTimer.endsAt}
+                remainingMs={restTimer.remainingMs}
+                running={restTimer.running}
+                label={restTimer.exName}
+                muted={restMuted}
+                onAdjust={adjustRestTimer}
+                onPauseResume={pauseResumeRestTimer}
+                onToggleMute={() => setRestMuted((m) => !m)}
+                onStop={stopRestTimer}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 w-full sm:w-auto flex flex-col gap-1.5">
           {isPlanningDay ? (
             <>
               <button
+                type="button"
                 onClick={handleSavePlan}
                 disabled={!hasSaveableExercise}
                 title={hasSaveableExercise ? "Save these planned exercises: doesn't count as a workout" : 'Add an exercise before saving'}
@@ -1221,6 +1373,7 @@ export function LogView({
                 Save Plan
               </button>
               <button
+                type="button"
                 onClick={handleSaveWorkout}
                 disabled={!hasSaveableExercise}
                 title="Already did this today? Log it as a completed workout instead of a plan."
@@ -1232,6 +1385,7 @@ export function LogView({
           ) : (
             <>
               <button
+                type="button"
                 onClick={handleSaveWorkout}
                 disabled={!hasSaveableExercise}
                 title={hasSaveableExercise ? 'Log this workout' : 'Add an exercise before saving'}
@@ -1242,6 +1396,7 @@ export function LogView({
               </button>
               {!workoutLogs[currentLogKey] && (
                 <button
+                  type="button"
                   onClick={handleSavePlan}
                   disabled={!hasSaveableExercise}
                   title="Set this up as a plan for later, without logging a workout"

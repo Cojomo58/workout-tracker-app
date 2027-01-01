@@ -478,13 +478,15 @@ export default function ProgressView({
                         borderRadius: '0.5rem',
                         color: '#f3f4f6',
                       }}
-                      formatter={(value) => {
+                      formatter={(value, _name, item) => {
+                        const unitLabel = paceUnitLabel(item?.payload?.unit || selectedHistory?.[0]?.sets?.[0]?.unit);
                         if (chartType === 'e1rm') return [`${value} lb`, 'Est. 1RM'];
                         if (chartType === 'volume') return [`${value.toLocaleString()} lb`, 'Volume'];
                         if (chartType === 'weight') return [`${value} lb`, 'Top Set'];
                         if (chartType === 'reps') return [`${value}`, 'Max Reps'];
-                        if (chartType === 'distance') return [`${value.toFixed(2)} ${paceUnitLabel(selectedHistory?.[0]?.sets?.[0]?.unit)}`, 'Distance'];
-                        if (chartType === 'pace') return [`${formatSecondsToTime(Math.round(value))}/${paceUnitLabel(selectedHistory?.[0]?.sets?.[0]?.unit)}`, 'Pace'];
+                        if (chartType === 'holdTime') return [`${value}s`, 'Hold Time'];
+                        if (chartType === 'distance') return [`${value.toFixed(2)} ${unitLabel}`, 'Distance'];
+                        if (chartType === 'pace') return [`${formatSecondsToTime(Math.round(value))}/${unitLabel}`, 'Pace'];
                         if (chartType === 'duration') return [`${value.toFixed(0)} min`, 'Duration'];
                         if (chartType === 'rounds') return [`${value}`, 'Total Rounds'];
                         if (chartType === 'sets') return [`${value}`, 'Sets Completed'];
@@ -507,9 +509,9 @@ export default function ProgressView({
             {volumeSummary.firstVol !== null && (
               <div className="flex items-center gap-3 px-3 py-2 bg-gray-750 border border-gray-700 rounded-lg text-xs text-gray-400 mb-3">
                 <span>Volume</span>
-                <span className="text-gray-300">First: <span className="text-white font-medium">{volumeSummary.firstVol.toLocaleString()} lbs</span></span>
+                <span className="text-gray-300">First: <span className="text-white font-medium">{volumeSummary.firstVol.toLocaleString()} lb</span></span>
                 <span className="text-gray-600">→</span>
-                <span className="text-gray-300">Best: <span className="text-emerald-400 font-medium">{volumeSummary.bestVol.toLocaleString()} lbs</span></span>
+                <span className="text-gray-300">Best: <span className="text-emerald-400 font-medium">{volumeSummary.bestVol.toLocaleString()} lb</span></span>
                 {volumeSummary.volGrowth !== null && (
                   <span className={volumeSummary.volGrowth >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                     ({volumeSummary.volGrowth >= 0 ? '+' : ''}{volumeSummary.volGrowth}%)
@@ -529,26 +531,59 @@ export default function ProgressView({
                     </div>
                     <div className="space-y-1">
                       {entry.sets && entry.sets.map((set, setIdx) => (
-                        <div key={setIdx} className="text-sm text-gray-300">
+                        <div key={setIdx} className="text-sm text-gray-300 flex items-center flex-wrap gap-1.5">
                           {entryType === 'cardio' ? (
-                            <>
+                            <span>
                               Entry {setIdx + 1}: {set.distance ? `${set.distance} ${paceUnitLabel(set.unit)} in ${set.time}` : 'Not logged'}
                               {set.distance && set.time && (
                                 <span className="text-cyan-400 ml-2">
                                   ({calculatePace(parseTimeToSeconds(set.time), parseFloat(set.distance))}/{paceUnitLabel(set.unit)})
                                 </span>
                               )}
-                            </>
+                            </span>
                           ) : entryType === 'tabata' ? (
-                            <>
+                            <span>
                               Set {setIdx + 1}: {set.rounds ? `${set.rounds} rounds @ ${set.workSeconds || '20'}s/${set.restSeconds || '10'}s${set.calories ? ` • ${set.calories} kcal` : ''}` : 'Not logged'}
-                            </>
+                            </span>
                           ) : entryType === 'bodyweight' ? (
                             <>
-                              Set {setIdx + 1}: {set.reps || set.holdTime ? `${set.reps ? `${set.reps} reps` : ''}${set.reps && set.holdTime ? ' • ' : ''}${set.holdTime ? `${set.holdTime}s hold` : ''}` : 'Not logged'}
+                              <span>
+                                Set {setIdx + 1}: {set.reps || set.holdTime ? `${set.reps ? `${set.reps} reps` : ''}${set.reps && set.holdTime ? ' • ' : ''}${set.holdTime ? `${set.holdTime}s hold` : ''}` : 'Not logged'}
+                              </span>
+                              {set.warmup && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30">
+                                  W
+                                </span>
+                              )}
+                              {set.rpe && (
+                                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded text-purple-300 bg-purple-900/30">
+                                  RPE {set.rpe}
+                                </span>
+                              )}
                             </>
                           ) : (
-                            <>Set {setIdx + 1}: {set.weight ? `${set.weight} lb × ${set.reps} reps` : 'Not logged'}</>
+                            <>
+                              <span>
+                                Set {setIdx + 1}:{' '}
+                                {set.weight && set.reps
+                                  ? `${set.weight} lb × ${set.reps} reps`
+                                  : set.weight
+                                    ? `${set.weight} lb`
+                                    : set.reps
+                                      ? `${set.reps} reps`
+                                      : 'Not logged'}
+                              </span>
+                              {set.warmup && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30">
+                                  W
+                                </span>
+                              )}
+                              {set.rpe && (
+                                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded text-purple-300 bg-purple-900/30">
+                                  RPE {set.rpe}
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
                       ))}
@@ -591,6 +626,7 @@ export default function ProgressView({
       <div className="bg-gray-800 p-4 rounded-lg border border-gray-700">
         <button
           type="button"
+          aria-expanded={tmSectionOpen}
           onClick={() => setTmSectionOpen((o) => !o)}
           className="w-full flex items-center justify-between"
         >
@@ -626,11 +662,17 @@ export default function ProgressView({
             </div>
             {Object.keys(trainingMaxes).length === 0 ? (
               <p className="text-gray-400 text-sm">No training maxes yet: one is created automatically for each strength exercise you log (sets of 12 reps or fewer).</p>
-            ) : (
+            ) : (() => {
+              const filteredTMs = Object.entries(trainingMaxes)
+                .filter(([name]) => name.toLowerCase().includes(tmFilter.toLowerCase()));
+              if (filteredTMs.length === 0) {
+                return (
+                  <p className="text-gray-400 text-sm">No training maxes matching "{tmFilter}".</p>
+                );
+              }
+              return (
               <div className="grid md:grid-cols-2 gap-2">
-                {Object.entries(trainingMaxes)
-                  .filter(([name]) => name.toLowerCase().includes(tmFilter.toLowerCase()))
-                  .map(([name, tm]) => {
+                {filteredTMs.map(([name, tm]) => {
                     const manualHistory = (tm.history || []).filter((h) => !h.source || h.source === 'manual');
                     const startTM = manualHistory.length > 0 ? manualHistory[0].trainingMax : null;
                     const delta = startTM !== null ? Math.round((tm.trainingMax - startTM) * 10) / 10 : null;
@@ -683,7 +725,8 @@ export default function ProgressView({
                     );
                   })}
               </div>
-            )}
+              );
+            })()}
           </div>
         )}
       </div>
@@ -692,6 +735,7 @@ export default function ProgressView({
       <div className="bg-gray-800 p-4 rounded-lg border border-gray-700">
         <button
           type="button"
+          aria-expanded={manageExOpen}
           onClick={() => setManageExOpen((o) => !o)}
           className="w-full flex items-center justify-between"
         >
@@ -825,7 +869,7 @@ export default function ProgressView({
                           </>
                         ) : (
                           <>
-                            <span className="flex-1 text-sm text-gray-200">{name}</span>
+                            <span className="flex-1 min-w-0 truncate text-sm text-gray-200" title={name}>{name}</span>
                             <button
                               type="button"
                               onClick={() => {

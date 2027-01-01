@@ -34,6 +34,7 @@ export function CalendarView({
         <div className="flex justify-end gap-2">
           {week1HasData && (
             <button
+              type="button"
               onClick={onSetWeek1AsTemplate}
               className="px-3 py-1.5 bg-violet-700 hover:bg-violet-600 text-white rounded-lg text-xs font-medium flex items-center gap-1"
               title="Copy your Week 1 workouts into the template as the baseline"
@@ -43,6 +44,7 @@ export function CalendarView({
             </button>
           )}
           <button
+            type="button"
             onClick={onNewCycleClick}
             className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg text-xs font-medium flex items-center gap-1"
             title="Start a new training cycle and roll your training maxes forward"
@@ -119,6 +121,7 @@ export function CalendarView({
                 <div className="flex items-center gap-2 shrink-0">
                   {isCurrentCycle ? (
                     <button
+                      type="button"
                       onClick={() => onLoadDay(d.day, { week: d.week })}
                       className="px-3 py-1.5 bg-amber-700 hover:bg-amber-600 text-white rounded-lg text-xs font-medium"
                       title="Open this draft so you can save it"
@@ -134,6 +137,7 @@ export function CalendarView({
                     </span>
                   )}
                   <button
+                    type="button"
                     onClick={() => {
                       if (!window.confirm(`Discard the unsaved ${DAY_LABELS[d.day] || d.day} draft? This can't be undone.`)) return;
                       onDeleteDraft(d.key);
@@ -168,8 +172,17 @@ export function CalendarView({
           return (
             <div
               key={day}
+              role="button"
+              tabIndex={0}
               onClick={() => onLoadDay(day)}
-              className={`p-4 rounded-lg border transition-all ${
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onLoadDay(day);
+                }
+              }}
+              className={`p-4 rounded-lg border transition-all focus:outline-none focus:ring-2 focus:ring-emerald-500/60 ${
                 log
                   ? 'border-emerald-500 bg-emerald-950/30 hover:bg-emerald-950/50 cursor-pointer'
                   : isNextUp
@@ -225,6 +238,7 @@ export function CalendarView({
                   <p className="text-xs text-gray-500 mt-1">
                     {lines.length === 0 ? (
                       <button
+                        type="button"
                         onClick={(e) => { e.stopPropagation(); onOpenTemplate(); }}
                         className="text-emerald-400 hover:underline"
                         title="Add exercises to this day in the Template tab"

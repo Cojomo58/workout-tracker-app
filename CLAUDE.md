@@ -312,6 +312,7 @@ Logged in:   React State ←→ localStorage (cache) + Supabase (cloud, debounce
 - Collapsed card = one row: reorder arrows (mobile only, `moveExercise(idx, direction)` swaps neighbors since HTML5 drag doesn't work on touch) / `GripVertical` drag handle (desktop only, `md:` breakpoint), name, `ExerciseTypeBadge`, template target, `completed/total` set count, chevron. Tap the row to expand/collapse.
 - Set rows are a CSS grid (`grid-cols-[2.25rem_1fr_1fr_2rem]` for strength/bodyweight; wider variants for cardio/tabata), not `flex flex-wrap`: this is what keeps one set to one row on a 375px screen.
 - `NumberField` (module-level component, alongside `ExerciseTypeBadge`/`ModalHeader`) is the `− [input] +` stepper used for every numeric set field; the `%TM` badge and the improved/matched comparison arrow moved out of the input row into a sub-line beneath it.
+- Strength exercises include an opt-in `Plates` toggle (`calculateBarbellPlates` in `src/workoutPure.js`, off by default to avoid clutter on dumbbell/machine lifts) that displays live per-side 45 lb barbell plate loading (plus any micro-plate remainder) under each set >= 45 lb.
 - The Save Workout button lives in a `sticky bottom-0` footer bar at the bottom of the log view, alongside a `completed/total` sets readout and the draft-save status text (see below).
 
 ### Set completion (v2.6)
@@ -394,8 +395,8 @@ npm install       # Install dependencies
 npm run dev       # Start dev server (localhost:5173)
 npm run build     # Production build
 npm run preview   # Preview production build
-npm run check:pure # All 9 pure unit suites (including check:round4)
-npm run verify:round4 # Round 4 pure + Playwright E2E
+npm run check:pure # All 10 pure unit suites (including check:round5)
+npm run verify:round5 # Round 5 pure + Playwright E2E (maintenance-mode cleanup & plate breakdown)
 npm run verify:rls # Anon-key RLS check (needs VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY)
 ```
 

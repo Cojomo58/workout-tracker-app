@@ -21,12 +21,14 @@ function firstRepNumber(repsStr) {
   return match ? match[0] : '';
 }
 
-function setFromSource(type, src, targetReps, pctWeight) {
+function setFromSource(type, src, targetReps, pctWeight, { preserveWarmup = false } = {}) {
   const set = src || {};
+  const warmupField = preserveWarmup && set.warmup ? { warmup: true } : {};
   if (type === 'bodyweight') {
     return {
       reps: targetReps || set.reps || '',
       holdTime: set.holdTime || '',
+      ...warmupField,
     };
   }
   if (type === 'cardio') {
@@ -34,6 +36,7 @@ function setFromSource(type, src, targetReps, pctWeight) {
       distance: set.distance || '',
       time: set.time || '',
       unit: set.unit || 'miles',
+      ...warmupField,
     };
   }
   if (type === 'tabata') {
@@ -42,13 +45,16 @@ function setFromSource(type, src, targetReps, pctWeight) {
       workSeconds: set.workSeconds || '20',
       restSeconds: set.restSeconds || '10',
       calories: set.calories || '',
+      ...warmupField,
     };
   }
+  const hasPctWeight = pctWeight != null && pctWeight > 0;
   const next = {
-    weight: pctWeight ? String(pctWeight) : (set.weight || ''),
+    weight: hasPctWeight ? String(pctWeight) : (set.weight || ''),
     reps: targetReps || set.reps || '',
+    ...warmupField,
   };
-  if (pctWeight) next.weightSource = 'tm-pct';
+  if (hasPctWeight) next.weightSource = 'tm-pct';
   return next;
 }
 
@@ -57,13 +63,14 @@ function setFromSource(type, src, targetReps, pctWeight) {
 // means "no percentage load", so last week's weight stays.
 export function setsForNewWeek(lastSets, { type = 'strength', prescription = null, pctWeight = null } = {}) {
   const last = Array.isArray(lastSets) ? lastSets : [];
-  if (!prescription) return last.map(s => setFromSource(type, s, '', null));
+  if (!prescription) return last.map(s => setFromSource(type, s, '', null, { preserveWarmup: true }));
 
+  const working = last.filter((s) => !s?.warmup);
   const parsed = parseInt(prescription.sets, 10);
-  const count = Number.isFinite(parsed) && parsed > 0 ? parsed : Math.max(last.length, 1);
+  const count = Number.isFinite(parsed) && parsed > 0 ? parsed : Math.max(working.length, 1);
   const targetReps = firstRepNumber(prescription.reps);
   return Array.from({ length: count }, (_, i) => {
-    const src = last[i] || last[last.length - 1] || {};
+    const src = working[i] || working[working.length - 1] || {};
     return setFromSource(type, src, targetReps, pctWeight);
   });
 }
