@@ -24,6 +24,37 @@ export function storageOrphanTmFixture() {
   };
 }
 
+/** Two TM-only keys: rename lower into existing canonical name. */
+export function storageTmRenameMergeFixture() {
+  return {
+    'onboarding-complete': 'true',
+    'current-block': '1',
+    'current-week': JSON.stringify({ block: 1, week: 1 }),
+    'workout-blocks': JSON.stringify([BASE_BLOCK]),
+    'workout-logs': JSON.stringify({}),
+    'personal-records': JSON.stringify({}),
+    'block-metadata': JSON.stringify({
+      1: { name: 'TM merge rename', startDate: '2026-11-01', currentWeek: 1 },
+    }),
+    'training-maxes': JSON.stringify({
+      'DB Row': {
+        true1RM: 200,
+        trainingMax: 180,
+        trainingMaxPercent: 90,
+        lastUpdated: '2026-01-01',
+        history: [],
+      },
+      'Dumbbell Row': {
+        true1RM: 250,
+        trainingMax: 225,
+        trainingMaxPercent: 90,
+        lastUpdated: '2026-01-01',
+        history: [{ true1RM: 240, trainingMax: 215, date: '2025-06-01', source: 'manual' }],
+      },
+    }),
+  };
+}
+
 export function storageRolloverLeaveAloneFixture() {
   return {
     'onboarding-complete': 'true',

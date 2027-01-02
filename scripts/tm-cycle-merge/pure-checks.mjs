@@ -41,6 +41,16 @@ run('applyCycleRolloverRows skips leave-alone indices', () => {
   return 'only Squat rolls';
 });
 
+run('applyCycleRolloverRows with every box leave-alone applies nothing', () => {
+  const suggestions = [
+    { targetKey: 'Bench', pct: 90, newTrue1RM: 250, newTrainingMax: 225 },
+    { targetKey: 'Squat', pct: 90, newTrue1RM: 400, newTrainingMax: 360 },
+  ];
+  const rows = applyCycleRolloverRows(suggestions, { 0: true, 1: true }, {});
+  assert(rows.length === 0, `expected 0 rows, got ${rows.length}`);
+  return 'no TM bumps';
+});
+
 run('applyCycleRolloverRows honors edited TM', () => {
   const suggestions = [{ targetKey: 'Bench', pct: 90, newTrue1RM: 250, newTrainingMax: 230 }];
   const rows = applyCycleRolloverRows(suggestions, { 0: false }, { 0: '225' });
