@@ -58,14 +58,22 @@ run('applyCycleRolloverRows honors edited TM', () => {
   return `newTrue1RM ${rows[0].newTrue1RM}`;
 });
 
-run('mergeTrainingMaxMapKeys keeps highest true1RM', () => {
+run('mergeTrainingMaxMapKeys keeps highest true1RM and merges history', () => {
   const map = {
     'Rack Pull ': { true1RM: 200, trainingMax: 180, trainingMaxPercent: 90, lastUpdated: '2026-01-01', history: [] },
-    'Rack Pull': { true1RM: 220, trainingMax: 198, trainingMaxPercent: 90, lastUpdated: '2026-01-02', history: [], auto: true },
+    'Rack Pull': {
+      true1RM: 220,
+      trainingMax: 198,
+      trainingMaxPercent: 90,
+      lastUpdated: '2026-01-02',
+      history: [{ true1RM: 210, trainingMax: 190, date: '2025-12-01', source: 'manual' }],
+      auto: true,
+    },
   };
   const merged = mergeTrainingMaxMapKeys(map, ['Rack Pull '], 'Rack Pull');
   assert(!merged['Rack Pull '], 'trailing key removed');
   assert(merged['Rack Pull'].true1RM === 220, `true1RM ${merged['Rack Pull'].true1RM}`);
+  assert(merged['Rack Pull'].history.length === 1, 'history kept');
   return '220 lb winner';
 });
 
