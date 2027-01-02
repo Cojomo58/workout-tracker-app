@@ -77,7 +77,50 @@ export const applyCycleRolloverRows = (suggestions, leaveAloneByIndex, edits = {
     return acc;
   }, []);
 
-// Fold cluster of TM keys into one canonical key (highest true1RM wins; manual beats auto handoff).
+// Dedupe and sort TM history points from one or more entries (oldest first).
+export const mergeTrainingMaxHistories = (entries) => {
+  const seen = new Set();
+  const merged = [];
+  (entries || []).forEach((entry) => {
+    (entry?.history || []).forEach((h) => {
+      if (!h) return;
+      const sig = `${h.date || ''}|${Number(h.true1RM)}|${Number(h.trainingMax)}|${h.source || ''}`;
+      if (seen.has(sig)) return;
+      seen.add(sig);
+      merged.push(h);
+    });
+  });
+  merged.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  return merged;
+};
+
+// Same rule as mergeExercises / relabelBlockMetadata snapshots: highest true1RM wins; tie on TM then lastUpdated.
+export const compareTrainingMaxEntries = (a, b) => {
+  if (!a) return b ? 1 : 0;
+  if (!b) return -1;
+  const trueDiff = Number(b.true1RM || 0) - Number(a.true1RM || 0);
+  if (trueDiff !== 0) return trueDiff;
+  const tmDiff = Number(b.trainingMax || 0) - Number(a.trainingMax || 0);
+  if (tmDiff !== 0) return tmDiff;
+  return String(b.lastUpdated || '').localeCompare(String(a.lastUpdated || ''));
+};
+
+export const pickBestTrainingMaxEntry = (entries) => {
+  const list = (entries || []).filter(Boolean);
+  if (list.length === 0) return null;
+  const sorted = [...list].sort(compareTrainingMaxEntries);
+  const best = sorted[0];
+  const history = mergeTrainingMaxHistories(list);
+  const allAuto = list.every((e) => !!e.auto);
+  const { auto: _auto, ...rest } = best;
+  return {
+    ...rest,
+    history,
+    ...(allAuto ? { auto: true } : {}),
+  };
+};
+
+// Fold cluster of TM keys into one canonical key (highest true1RM wins; histories combined).
 export const mergeTrainingMaxMapKeys = (tmMap, fromNames, toName) => {
   const cleanTarget = normalizeExerciseName(toName);
   if (!cleanTarget) return tmMap;
@@ -86,26 +129,23 @@ export const mergeTrainingMaxMapKeys = (tmMap, fromNames, toName) => {
       .map((n) => normalizeExerciseName(n))
       .filter(Boolean)
   );
+  foldNorms.add(cleanTarget);
   if (foldNorms.size === 0) return tmMap;
   const updated = { ...tmMap };
-  let best = updated[cleanTarget] || null;
-  let allAuto = !best || !!best.auto;
+  const folded = [];
   Object.keys(updated).forEach((k) => {
     const normK = normalizeExerciseName(k);
     if (!foldNorms.has(normK)) return;
-    const from = updated[k];
-    if (from && !from.auto) allAuto = false;
-    if (from && (!best || Number(from.true1RM) > Number(best.true1RM || 0))) best = from;
-    // Keep the canonical spelling key when it already exists.
-    if (normK === cleanTarget && k === cleanTarget) return;
-    delete updated[k];
+    folded.push(updated[k]);
+    if (k !== cleanTarget) delete updated[k];
   });
-  if (best) {
-    const { auto: _auto, ...rest } = best;
-    updated[cleanTarget] = allAuto ? { ...rest, auto: true } : rest;
-  }
+  const merged = pickBestTrainingMaxEntry(folded);
+  if (merged) updated[cleanTarget] = merged;
+  else delete updated[cleanTarget];
   return updated;
 };
+
+export const trainingMaxCycleGroupKey = (name) => normalizeExerciseName(name).toLowerCase();
 
 export const MAX_RUNNING_SESSION_MS = 6 * 60 * 60 * 1000;
 
@@ -671,15 +711,23 @@ export const relabelBlockMetadata = (blockMetadata, sources, toName) => {
     if (meta.trainingMaxSnapshot) {
       let snapChanged = false;
       const newSnap = { ...meta.trainingMaxSnapshot };
-      sources.forEach((src) => {
-        if (!newSnap[src]) return;
+      const toNorm = normalizeExerciseName(toName);
+      const sourceNorms = new Set(
+        [...sources].map((s) => normalizeExerciseName(s)).filter(Boolean)
+      );
+      sourceNorms.add(toNorm);
+      const keysToFold = Object.keys(newSnap).filter((k) => sourceNorms.has(normalizeExerciseName(k)));
+      if (keysToFold.length > 0) {
         snapChanged = true;
-        const existingTarget = newSnap[toName];
-        if (!existingTarget || Number(newSnap[src].true1RM || 0) > Number(existingTarget.true1RM || 0)) {
-          newSnap[toName] = { ...newSnap[src] };
-        }
-        delete newSnap[src];
-      });
+        const snaps = keysToFold.map((k) => newSnap[k]).filter(Boolean);
+        keysToFold.forEach((k) => { delete newSnap[k]; });
+        let bestSnap = null;
+        snaps.forEach((snap) => {
+          if (!snap) return;
+          if (!bestSnap || compareTrainingMaxEntries(bestSnap, snap) > 0) bestSnap = snap;
+        });
+        if (bestSnap) newSnap[toName] = { ...bestSnap };
+      }
       if (snapChanged) nextMeta = { ...nextMeta, trainingMaxSnapshot: newSnap };
     }
     if (nextMeta !== meta) {

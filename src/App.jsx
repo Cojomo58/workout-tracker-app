@@ -53,6 +53,7 @@ import {
   normalizeExerciseName,
   applyCycleRolloverRows,
   mergeTrainingMaxMapKeys,
+  trainingMaxCycleGroupKey,
 } from './workoutPure.js';
 import {
   PRE_IMPORT_BACKUP_KEY,
@@ -2030,7 +2031,7 @@ const WorkoutTracker = () => {
       .sort((a, b) => a[0] - b[0])
       .forEach(([b, meta]) => {
         Object.entries(meta.trainingMaxSnapshot).forEach(([name, snap]) => {
-          const k = name.toLowerCase().trim();
+          const k = trainingMaxCycleGroupKey(name);
           if (!byName[k]) byName[k] = [];
           const last = byName[k][byName[k].length - 1];
           if (!last || last.trainingMax !== snap.trainingMax) byName[k].push({ block: b, trainingMax: snap.trainingMax });

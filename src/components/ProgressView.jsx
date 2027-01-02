@@ -21,7 +21,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { DEFAULT_TM_PERCENT, performedSets, paceUnitLabel } from '../workoutPure.js';
+import { DEFAULT_TM_PERCENT, performedSets, paceUnitLabel, trainingMaxCycleGroupKey } from '../workoutPure.js';
 import {
   formatSecondsToTime,
   formatLocalDate,
@@ -680,7 +680,7 @@ export default function ProgressView({
                     const manualHistory = (tm.history || []).filter((h) => !h.source || h.source === 'manual');
                     const startTM = manualHistory.length > 0 ? manualHistory[0].trainingMax : null;
                     const delta = startTM !== null ? Math.round((tm.trainingMax - startTM) * 10) / 10 : null;
-                    const series = trainingMaxByCycle[name.toLowerCase().trim()] || [];
+                    const series = trainingMaxByCycle[trainingMaxCycleGroupKey(name)] || [];
                     return (
                       <div key={name} data-testid="tm-card" data-tm-name={name} className="flex items-center gap-2 p-3 bg-gray-900/50 rounded-lg border border-gray-700">
                         <div className="min-w-0 flex-1">
