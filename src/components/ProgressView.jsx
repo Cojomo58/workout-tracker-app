@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   TrendingUp,
   X,
@@ -72,7 +72,11 @@ export default function ProgressView({
   setExRenameValue,
   onRenameExercise,
   onDeleteExercise,
+  onRenameTrainingMax,
+  onDeleteTrainingMax,
 }) {
+  const [tmRenameTarget, setTmRenameTarget] = useState(null);
+  const [tmRenameValue, setTmRenameValue] = useState('');
   const workoutsInBlock = useMemo(
     () => Object.keys(workoutLogs).filter((k) => k.startsWith(`block${currentBlock}-`)).length,
     [workoutLogs, currentBlock]
@@ -678,49 +682,120 @@ export default function ProgressView({
                     const delta = startTM !== null ? Math.round((tm.trainingMax - startTM) * 10) / 10 : null;
                     const series = trainingMaxByCycle[name.toLowerCase().trim()] || [];
                     return (
-                      <div key={name} className="flex items-center justify-between p-3 bg-gray-900/50 rounded-lg border border-gray-700">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <p className="font-medium text-gray-100 text-sm truncate min-w-0">{name}</p>
-                            {tm.auto && (
-                              <span
-                                className="text-[10px] px-1.5 py-0.5 rounded bg-purple-900/40 text-purple-300 border border-purple-700/40 whitespace-nowrap"
-                                title="Set automatically from your best logged set (Epley e1RM, 12 reps or fewer). Edit it to take control: then it only changes when you confirm."
+                      <div key={name} data-testid="tm-card" data-tm-name={name} className="flex items-center gap-2 p-3 bg-gray-900/50 rounded-lg border border-gray-700">
+                        <div className="min-w-0 flex-1">
+                          {tmRenameTarget === name ? (
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <input
+                                type="text"
+                                value={tmRenameValue}
+                                onChange={(e) => setTmRenameValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    onRenameTrainingMax(name, tmRenameValue);
+                                    setTmRenameTarget(null);
+                                  }
+                                  if (e.key === 'Escape') setTmRenameTarget(null);
+                                }}
+                                autoFocus
+                                className="flex-1 min-w-[8rem] px-2 py-1 bg-gray-600 border border-purple-500 rounded-lg text-gray-100 text-sm"
+                                aria-label="Rename training max"
+                              />
+                              <button
+                                type="button"
+                                data-testid="tm-rename-save"
+                                onClick={() => {
+                                  onRenameTrainingMax(name, tmRenameValue);
+                                  setTmRenameTarget(null);
+                                }}
+                                className="text-xs px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg"
                               >
-                                Auto
-                              </span>
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTmRenameTarget(null)}
+                                className="text-xs px-2 py-1 bg-gray-600 hover:bg-gray-500 text-gray-300 rounded-lg"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                          <>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <p className="font-medium text-gray-100 text-sm truncate min-w-0">{name}</p>
+                              {tm.auto && (
+                                <span
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-purple-900/40 text-purple-300 border border-purple-700/40 whitespace-nowrap"
+                                  title="Set automatically from your best logged set (Epley e1RM, 12 reps or fewer). Edit it to take control: then it only changes when you confirm."
+                                >
+                                  Auto
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-gray-400 mt-0.5">
+                              1RM: {tm.true1RM} lb · {tm.trainingMaxPercent}% →{' '}
+                              <span className="text-purple-300 font-medium">TM: {tm.trainingMax} lb</span>
+                            </p>
+                            {delta !== null && delta !== 0 && (
+                              <p className={`text-xs mt-0.5 font-medium ${delta > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                {delta > 0 ? '+' : ''}{delta} lb since {manualHistory[0].date}
+                              </p>
                             )}
-                          </div>
-                          <p className="text-xs text-gray-400 mt-0.5">
-                            1RM: {tm.true1RM} lb · {tm.trainingMaxPercent}% →{' '}
-                            <span className="text-purple-300 font-medium">TM: {tm.trainingMax} lb</span>
-                          </p>
-                          {delta !== null && delta !== 0 && (
-                            <p className={`text-xs mt-0.5 font-medium ${delta > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                              {delta > 0 ? '+' : ''}{delta} lb since {manualHistory[0].date}
-                            </p>
+                            {series.length >= 2 && (
+                              <p className="text-xs text-gray-500 mt-0.5 truncate" title="Training max by cycle">
+                                {series.map((s) => `C${s.block} ${s.trainingMax}`).join(' → ')}
+                              </p>
+                            )}
+                            <p className="text-xs text-gray-500">Updated {tm.lastUpdated}</p>
+                          </>
                           )}
-                          {series.length >= 2 && (
-                            <p className="text-xs text-gray-500 mt-0.5 truncate" title="Training max by cycle">
-                              {series.map((s) => `C${s.block} ${s.trainingMax}`).join(' → ')}
-                            </p>
-                          )}
-                          <p className="text-xs text-gray-500">Updated {tm.lastUpdated}</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onOpenTMModal({
-                            exercise: name,
-                            isNew: false,
-                            trueRM: String(tm.true1RM),
-                            pct: String(tm.trainingMaxPercent),
-                          })}
-                          className="p-2 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg transition-colors shrink-0"
-                          title="Edit training max"
-                          aria-label={`Edit training max for ${name}`}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                        {tmRenameTarget !== name && (
+                          <div className="flex items-center shrink-0 gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenTMModal({
+                                exercise: name,
+                                isNew: false,
+                                trueRM: String(tm.true1RM),
+                                pct: String(tm.trainingMaxPercent),
+                              })}
+                              className="p-2 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg transition-colors"
+                              title="Edit training max"
+                              aria-label={`Edit training max for ${name}`}
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTmRenameTarget(name);
+                                setTmRenameValue(name);
+                              }}
+                              className="px-2 py-1 text-[10px] text-gray-400 hover:text-gray-200 rounded-lg border border-gray-600/80 transition-colors"
+                              title="Rename training max"
+                              aria-label={`Rename training max ${name}`}
+                              data-testid="tm-rename"
+                            >
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Remove training max "${name}"? Logs are unchanged; template links to this TM are cleared.`)) {
+                                  onDeleteTrainingMax(name);
+                                }
+                              }}
+                              className="p-2 text-red-400 hover:text-red-300 rounded-lg transition-colors"
+                              title="Delete training max"
+                              aria-label={`Delete training max ${name}`}
+                              data-testid="tm-delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
