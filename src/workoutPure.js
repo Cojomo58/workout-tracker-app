@@ -3,14 +3,23 @@ export const roundToNearest2_5 = (w) => Math.round(w / 2.5) * 2.5;
 export const deriveTrainingMax = (true1RM, pct) =>
   roundToNearest2_5(parseFloat(true1RM) * parseFloat(pct) / 100);
 
+// Display/canonical exercise name: trim, collapse whitespace, straighten apostrophes.
+export const normalizeExerciseName = (name) =>
+  String(name || '')
+    .replace(/[\u2018\u2019\u201B`´]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
 export const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts = {}) => {
+  const key = normalizeExerciseName(exerciseName);
+  if (!key) return prevMap;
   const { recordHistory = true, historySource = 'manual' } = opts;
   const newTrue = parseFloat(true1RM);
   const newPct = parseFloat(pct);
   if (!Number.isFinite(newTrue) || newTrue <= 0 || !Number.isFinite(newPct) || newPct <= 0) {
     return prevMap;
   }
-  const existing = prevMap[exerciseName];
+  const existing = prevMap[key] ?? prevMap[exerciseName];
   const prevHistory = existing?.history || [];
   const newTM = deriveTrainingMax(newTrue, newPct);
   const sameNumbers = !!existing
@@ -47,16 +56,55 @@ export const foldTrainingMax = (prevMap, exerciseName, true1RM, pct, today, opts
     }
   }
 
-  return {
-    ...prevMap,
-    [exerciseName]: {
-      true1RM: newTrue,
-      trainingMaxPercent: newPct,
-      trainingMax: newTM,
-      lastUpdated: today,
-      history: newHistory
-    }
+  const next = { ...prevMap };
+  if (key !== exerciseName && exerciseName in next) delete next[exerciseName];
+  next[key] = {
+    true1RM: newTrue,
+    trainingMaxPercent: newPct,
+    trainingMax: newTM,
+    lastUpdated: today,
+    history: newHistory
   };
+  return next;
+};
+
+// Rows to apply on "Apply & Start Cycle". leaveAloneByIndex[idx] true keeps that TM unchanged.
+export const applyCycleRolloverRows = (suggestions, leaveAloneByIndex, edits = {}) =>
+  (suggestions || []).reduce((acc, r, idx) => {
+    if (leaveAloneByIndex?.[idx]) return acc;
+    const editedTM = parseFloat(edits[idx]);
+    acc.push(editedTM > 0 ? { ...r, newTrue1RM: Math.round(editedTM * 100 / r.pct) } : r);
+    return acc;
+  }, []);
+
+// Fold cluster of TM keys into one canonical key (highest true1RM wins; manual beats auto handoff).
+export const mergeTrainingMaxMapKeys = (tmMap, fromNames, toName) => {
+  const cleanTarget = normalizeExerciseName(toName);
+  if (!cleanTarget) return tmMap;
+  const foldNorms = new Set(
+    (Array.isArray(fromNames) ? fromNames : [fromNames])
+      .map((n) => normalizeExerciseName(n))
+      .filter(Boolean)
+  );
+  if (foldNorms.size === 0) return tmMap;
+  const updated = { ...tmMap };
+  let best = updated[cleanTarget] || null;
+  let allAuto = !best || !!best.auto;
+  Object.keys(updated).forEach((k) => {
+    const normK = normalizeExerciseName(k);
+    if (!foldNorms.has(normK)) return;
+    const from = updated[k];
+    if (from && !from.auto) allAuto = false;
+    if (from && (!best || Number(from.true1RM) > Number(best.true1RM || 0))) best = from;
+    // Keep the canonical spelling key when it already exists.
+    if (normK === cleanTarget && k === cleanTarget) return;
+    delete updated[k];
+  });
+  if (best) {
+    const { auto: _auto, ...rest } = best;
+    updated[cleanTarget] = allAuto ? { ...rest, auto: true } : rest;
+  }
+  return updated;
 };
 
 export const MAX_RUNNING_SESSION_MS = 6 * 60 * 60 * 1000;
@@ -277,7 +325,7 @@ const EXERCISE_STOP_WORDS = new Set(['the', 'a', 'with', 'and', 'of']);
 
 // Reduce a name to a set of comparable, order-independent tokens.
 export const normalizeExerciseTokens = (name) => {
-  const cleaned = String(name || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ');
+  const cleaned = normalizeExerciseName(name).toLowerCase().replace(/[^a-z0-9\s']/g, ' ');
   const tokens = [];
   cleaned.split(/\s+/).filter(Boolean).forEach((word) => {
     const expanded = EXERCISE_ABBREV[word] || word;
@@ -303,12 +351,12 @@ export const exerciseSimilarity = (a, b) => {
 
 // Best existing name similar to `name` but not spelled identically. Returns { name, score } or null.
 export const findSimilarExercise = (name, candidates, threshold = 0.6) => {
-  const target = String(name || '').toLowerCase().trim();
+  const target = normalizeExerciseName(name).toLowerCase();
   if (!target) return null;
   let best = null;
   candidates.forEach((candidate) => {
     if (!candidate) return;
-    if (candidate.toLowerCase().trim() === target) return; // identical spelling, not a duplicate variation
+    if (normalizeExerciseName(candidate).toLowerCase() === target) return; // identical spelling, not a duplicate variation
     const score = exerciseSimilarity(name, candidate);
     if (score >= threshold && (!best || score > best.score)) {
       best = { name: candidate, score };
@@ -574,7 +622,26 @@ export const buildPreviousSessionMap = (workoutLogs, excludeLogKey = null) => {
   return map;
 };
 
-// Relabel plans (both exercise name and tmLink) and trainingMaxSnapshot entries when renaming/merging.
+const PLAN_TM_LINK_FIELDS = ['tmLink', 'linkedTM'];
+
+const relabelPlanExercise = (ex, sources, toName) => {
+  const renameName = sources.has(String(ex?.name || '').trim());
+  let next = ex;
+  let changed = false;
+  if (renameName) {
+    next = { ...next, name: toName };
+    changed = true;
+  }
+  PLAN_TM_LINK_FIELDS.forEach((field) => {
+    if (sources.has(String(ex?.[field] || '').trim())) {
+      next = { ...next, [field]: toName };
+      changed = true;
+    }
+  });
+  return changed ? next : ex;
+};
+
+// Relabel plans (exercise name, tmLink, linkedTM) and trainingMaxSnapshot entries when renaming/merging.
 export const relabelBlockMetadata = (blockMetadata, sources, toName) => {
   let touched = false;
   const updated = { ...(blockMetadata || {}) };
@@ -587,15 +654,10 @@ export const relabelBlockMetadata = (blockMetadata, sources, toName) => {
       Object.entries(meta.plans).forEach(([pk, plan]) => {
         let exChanged = false;
         const nextExercises = (plan.exercises || []).map((ex) => {
-          const renameName = sources.has(ex.name);
-          const renameLink = sources.has(ex.tmLink);
-          if (!renameName && !renameLink) return ex;
-          exChanged = true;
-          return {
-            ...ex,
-            ...(renameName ? { name: toName } : {}),
-            ...(renameLink ? { tmLink: toName } : {}),
-          };
+          const before = ex;
+          const after = relabelPlanExercise(ex, sources, toName);
+          if (after !== before) exChanged = true;
+          return after;
         });
         if (exChanged) {
           plansChanged = true;
@@ -640,9 +702,18 @@ export const removeExerciseFromBlockMetadata = (blockMetadata, name) => {
       const newPlans = {};
       Object.entries(meta.plans).forEach(([pk, plan]) => {
         const list = plan.exercises || [];
+        const matchesName = (ex) => String(ex?.name || '').trim() === name;
         const filtered = list
-          .filter((ex) => ex.name !== name)
-          .map((ex) => (ex.tmLink === name ? { ...ex, tmLink: undefined } : ex));
+          .filter((ex) => !matchesName(ex))
+          .map((ex) => {
+            let next = ex;
+            PLAN_TM_LINK_FIELDS.forEach((field) => {
+              if (String(ex?.[field] || '').trim() === name) {
+                next = { ...next, [field]: undefined };
+              }
+            });
+            return next;
+          });
         const linkCleared = filtered.some((ex, i) => ex !== list[i]);
         if (filtered.length !== list.length || linkCleared) {
           plansChanged = true;

@@ -325,18 +325,19 @@ export function CycleRolloverModal({
             const delta = r.currentTrainingMax !== null
               ? Math.round((shownTM - r.currentTrainingMax) * 10) / 10
               : null;
-            const checked = !!rolloverSelected[idx];
+            const leaveAlone = !!rolloverSelected[idx];
             return (
               <div
                 key={r.targetKey}
-                className={`flex items-start gap-3 p-3 rounded-lg border ${checked ? 'bg-gray-900/50 border-purple-700/30' : 'bg-gray-900/20 border-gray-700/50 opacity-60'}`}
+                className={`flex items-start gap-3 p-3 rounded-lg border ${leaveAlone ? 'bg-gray-900/20 border-gray-700/50 opacity-60' : 'bg-gray-900/50 border-purple-700/30'}`}
               >
                 <input
                   type="checkbox"
-                  checked={checked}
+                  checked={leaveAlone}
                   onChange={(e) => setRolloverSelected((prev) => ({ ...prev, [idx]: e.target.checked }))}
                   className="mt-1 w-4 h-4 accent-purple-500 shrink-0"
-                  title={checked ? 'Leave this training max alone' : 'Include this training max'}
+                  title={leaveAlone ? 'Leave this training max alone' : 'Roll this training max forward'}
+                  data-testid={`rollover-leave-alone-${idx}`}
                 />
                 <div className="flex-1 min-w-0">
                   <p className="font-medium text-gray-100 text-sm flex items-center gap-2 flex-wrap">

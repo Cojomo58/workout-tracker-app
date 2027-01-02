@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "verify:tm-cycle-merge": "node scripts/tm-cycle-merge/run.mjs",
     "verify:later-plan-six": "node scripts/later-plan-six/run.mjs",
     "verify:three-fixes": "node scripts/three-fixes/run.mjs",
     "verify:week-prefill": "node scripts/week-prefill/run.mjs",
@@ -20,6 +21,7 @@
     "verify:round3": "node scripts/round3/run.mjs",
     "verify:round4": "node scripts/round4/run.mjs",
     "verify:round5": "node scripts/round5/run.mjs",
+    "check:tm-cycle-merge": "node scripts/tm-cycle-merge/pure-checks.mjs",
     "check:later-plan-six": "node scripts/later-plan-six/pure-checks.mjs",
     "check:three-fixes": "node scripts/three-fixes/pure-checks.mjs",
     "check:three-fixes:e2e": "node scripts/three-fixes/e2e.mjs",
@@ -31,7 +33,7 @@
     "check:round3": "node scripts/round3/pure-checks.mjs",
     "check:round4": "node scripts/round4/pure-checks.mjs",
     "check:round5": "node scripts/round5/pure-checks.mjs",
-    "check:pure": "npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets && npm run check:backup-import && npm run check:sync-status && npm run check:round2 && npm run check:round3 && npm run check:round4 && npm run check:round5"
+    "check:pure": "npm run check:tm-cycle-merge && npm run check:later-plan-six && npm run check:three-fixes && npm run check:week-prefill && npm run check:performed-sets && npm run check:backup-import && npm run check:sync-status && npm run check:round2 && npm run check:round3 && npm run check:round4 && npm run check:round5"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

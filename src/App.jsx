@@ -50,6 +50,9 @@ import {
   buildPreviousSessionMap,
   relabelBlockMetadata,
   removeExerciseFromBlockMetadata,
+  normalizeExerciseName,
+  applyCycleRolloverRows,
+  mergeTrainingMaxMapKeys,
 } from './workoutPure.js';
 import {
   PRE_IMPORT_BACKUP_KEY,
@@ -126,6 +129,7 @@ if (import.meta.env.VITE_TEST_HOOKS === '1' && typeof window !== 'undefined') {
     calculateVolume, resolveTMKey, computePRsForExercise, checkPRsForExercise, migrateHistoricalPRs,
     todayLocalISO, parseLogKey, getNextUpSlot, resolveStartWeek, paceUnitLabel, buildPreviousSessionMap,
     relabelBlockMetadata, removeExerciseFromBlockMetadata,
+    normalizeExerciseName, applyCycleRolloverRows, mergeTrainingMaxMapKeys,
     isChunkLoadError, pruneOldDrafts, hasNonEmptyCloudData,
   };
 }
@@ -236,7 +240,7 @@ const WorkoutTracker = () => {
   // Cycle rollover (shown when starting a new cycle; user confirms before any TM is written)
   const [rolloverSuggestions, setRolloverSuggestions] = useState([]);
   const [showRolloverModal, setShowRolloverModal] = useState(false);
-  const [rolloverSelected, setRolloverSelected] = useState({}); // index -> bool
+  const [rolloverSelected, setRolloverSelected] = useState({}); // index -> leave this TM alone (skip on apply)
   const [rolloverEdits, setRolloverEdits] = useState({});       // index -> edited training max
   const [rolloverUntrained, setRolloverUntrained] = useState(0); // TMs with no work logged this cycle
 
@@ -1208,7 +1212,9 @@ const WorkoutTracker = () => {
   const getPercentageWeight = (exerciseName, percentage) => getPctWeight(trainingMaxes, exerciseName, percentage);
 
   const saveTrainingMax = (exerciseName, true1RM, pct = DEFAULT_TM_PERCENT) => {
-    setTrainingMaxes(prev => foldTrainingMax(prev, exerciseName, true1RM, pct, todayLocalISO(), { historySource: 'manual' }));
+    const name = normalizeExerciseName(exerciseName);
+    if (!name) return;
+    setTrainingMaxes(prev => foldTrainingMax(prev, name, true1RM, pct, todayLocalISO(), { historySource: 'manual' }));
     markDirtyForSync();
   };
 
@@ -1217,12 +1223,16 @@ const WorkoutTracker = () => {
   const relabelMetadataAndDrafts = (sources, toName) => {
     const trimmedSources = new Set(Array.from(sources).map(s => String(s || '').trim()).filter(Boolean));
     const hasSource = (val) => typeof val === 'string' && trimmedSources.has(val.trim());
+    const relinkField = (ex, field) => {
+      if (hasSource(ex[field])) ex[field] = toName;
+    };
     setBlocks(prev => {
       const nb = structuredClone(prev);
       Object.values(nb[0]?.template || {}).forEach(day =>
         (day.exercises || []).forEach(ex => {
           if (hasSource(ex.name)) ex.name = toName;
-          if (hasSource(ex.tmLink)) ex.tmLink = toName;
+          relinkField(ex, 'tmLink');
+          relinkField(ex, 'linkedTM');
         })
       );
       return nb;
@@ -1236,10 +1246,12 @@ const WorkoutTracker = () => {
           ex.name = toName;
           draftsTouched = true;
         }
-        if (hasSource(ex.tmLink)) {
-          ex.tmLink = toName;
-          draftsTouched = true;
-        }
+        ['tmLink', 'linkedTM'].forEach((field) => {
+          if (hasSource(ex[field])) {
+            ex[field] = toName;
+            draftsTouched = true;
+          }
+        });
       });
     });
     if (draftsTouched) writeDraftsObject(drafts);
@@ -1253,11 +1265,12 @@ const WorkoutTracker = () => {
   };
 
   const renameExercise = (oldName, newName) => {
-    const oldTrim = String(oldName || '').trim();
-    const n = String(newName || '').trim();
-    if (!oldTrim || !n || n === oldTrim) return;
+    const oldTrim = normalizeExerciseName(oldName);
+    const n = normalizeExerciseName(newName);
+    if (!oldTrim || !n) return;
+    if (String(oldName) === String(newName)) return;
     const conflict = allKnownExerciseNames.find(
-      k => k.toLowerCase().trim() === n.toLowerCase() && k.trim() !== oldTrim
+      (k) => normalizeExerciseName(k).toLowerCase() === n.toLowerCase() && normalizeExerciseName(k) !== oldTrim
     );
     if (conflict) {
       mergeExercises([oldTrim], conflict);
@@ -1306,10 +1319,142 @@ const WorkoutTracker = () => {
     markDirtyForSync();
   };
 
-  const deleteExercise = (name) => {
-    const targetTrim = String(name || '').trim();
+  const deleteTrainingMax = (name) => {
+    const targetTrim = normalizeExerciseName(name);
     if (!targetTrim) return;
-    const matchesTarget = (val) => typeof val === 'string' && val.trim() === targetTrim;
+    const matchesTarget = (val) => typeof val === 'string' && normalizeExerciseName(val) === targetTrim;
+    setTrainingMaxes((prev) => {
+      const key = Object.keys(prev).find((k) => normalizeExerciseName(k) === targetTrim);
+      if (!key) return prev;
+      const updated = { ...prev };
+      delete updated[key];
+      return updated;
+    });
+    setBlocks((prev) => {
+      const nb = structuredClone(prev);
+      Object.values(nb[0]?.template || {}).forEach((day) => {
+        if (!Array.isArray(day.exercises)) return;
+        day.exercises.forEach((ex) => {
+          if (matchesTarget(ex.tmLink)) ex.tmLink = undefined;
+          if (matchesTarget(ex.linkedTM)) ex.linkedTM = undefined;
+        });
+      });
+      return nb;
+    });
+    setWorkoutLogs((prev) => {
+      let touched = false;
+      const updated = {};
+      Object.entries(prev).forEach(([key, log]) => {
+        const exercises = (log.exercises || []).map((ex) => {
+          let next = ex;
+          if (matchesTarget(ex.tmLink)) {
+            next = { ...next, tmLink: undefined };
+            touched = true;
+          }
+          if (matchesTarget(ex.linkedTM)) {
+            next = { ...next, linkedTM: undefined };
+            touched = true;
+          }
+          return next;
+        });
+        updated[key] = touched ? { ...log, exercises } : log;
+      });
+      return touched ? updated : prev;
+    });
+    setBlockMetadata((prev) => {
+      const cleared = { ...prev };
+      let metaTouched = false;
+      Object.entries(cleared).forEach(([blockKey, meta]) => {
+        if (!meta) return;
+        let nextMeta = meta;
+        if (meta.trainingMaxSnapshot) {
+          const snapKey = Object.keys(meta.trainingMaxSnapshot).find((k) => normalizeExerciseName(k) === targetTrim);
+          if (snapKey) {
+            const newSnap = { ...meta.trainingMaxSnapshot };
+            delete newSnap[snapKey];
+            nextMeta = { ...nextMeta, trainingMaxSnapshot: newSnap };
+            metaTouched = true;
+          }
+        }
+        if (meta.plans) {
+          let plansChanged = false;
+          const newPlans = {};
+          Object.entries(meta.plans).forEach(([pk, plan]) => {
+            const nextEx = (plan.exercises || []).map((ex) => {
+              let n = ex;
+              if (matchesTarget(ex.tmLink)) {
+                n = { ...n, tmLink: undefined };
+                plansChanged = true;
+              }
+              if (matchesTarget(ex.linkedTM)) {
+                n = { ...n, linkedTM: undefined };
+                plansChanged = true;
+              }
+              return n;
+            });
+            newPlans[pk] = plansChanged ? { ...plan, exercises: nextEx } : plan;
+          });
+          if (plansChanged) {
+            nextMeta = { ...nextMeta, plans: newPlans };
+            metaTouched = true;
+          }
+        }
+        if (nextMeta !== meta) cleared[blockKey] = nextMeta;
+      });
+      return metaTouched ? cleared : prev;
+    });
+    const drafts = readDrafts();
+    let draftsTouched = false;
+    Object.values(drafts).forEach((draft) => {
+      (draft.exercises || []).forEach((ex) => {
+        if (matchesTarget(ex.tmLink)) {
+          ex.tmLink = undefined;
+          draftsTouched = true;
+        }
+        if (matchesTarget(ex.linkedTM)) {
+          ex.linkedTM = undefined;
+          draftsTouched = true;
+        }
+      });
+    });
+    if (draftsTouched) writeDraftsObject(drafts);
+    markDirtyForSync();
+  };
+
+  const renameTrainingMax = (oldName, newName) => {
+    const n = normalizeExerciseName(newName);
+    const tmKey = Object.keys(trainingMaxes).find((k) => k === oldName)
+      || Object.keys(trainingMaxes).find((k) => normalizeExerciseName(k) === normalizeExerciseName(oldName))
+      || normalizeExerciseName(oldName);
+    if (!n || !tmKey) return;
+    if (n === tmKey) return;
+    const hasLogs = Object.values(workoutLogs).some((log) =>
+      (log.exercises || []).some((ex) => normalizeExerciseName(ex.name) === normalizeExerciseName(tmKey))
+    );
+    if (hasLogs || personalRecords[tmKey] || personalRecords[n]) {
+      renameExercise(tmKey, n);
+      return;
+    }
+    setTrainingMaxes((prev) => {
+      const key = Object.keys(prev).find((k) => k === tmKey) || Object.keys(prev).find((k) => normalizeExerciseName(k) === normalizeExerciseName(tmKey));
+      if (!key) return prev;
+      const conflictKey = Object.keys(prev).find((k) => normalizeExerciseName(k) === n && k !== key);
+      if (conflictKey) {
+        return mergeTrainingMaxMapKeys(prev, [key], n);
+      }
+      const updated = { ...prev };
+      updated[n] = updated[key];
+      delete updated[key];
+      return updated;
+    });
+    relabelMetadataAndDrafts(new Set([tmKey]), n);
+    markDirtyForSync();
+  };
+
+  const deleteExercise = (name) => {
+    const targetTrim = normalizeExerciseName(name);
+    if (!targetTrim) return;
+    const matchesTarget = (val) => typeof val === 'string' && normalizeExerciseName(val) === targetTrim;
     setWorkoutLogs(prev => {
       const updated = {};
       Object.entries(prev).forEach(([key, log]) => {
@@ -1768,8 +1913,10 @@ const WorkoutTracker = () => {
   const allKnownExerciseNames = useMemo(() => {
     const seen = new Map(); // lowercase -> display name
     const add = (n) => {
-      const name = (n || '').trim();
-      if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+      const name = normalizeExerciseName(n);
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (!seen.has(key)) seen.set(key, name);
     };
     getAllExerciseNames.forEach(add);
     Object.keys(trainingMaxes).forEach(add);
@@ -2024,7 +2171,7 @@ const WorkoutTracker = () => {
       return;
     }
     setRolloverSuggestions(rows);
-    setRolloverSelected(rows.reduce((acc, _, i) => { acc[i] = true; return acc; }, {}));
+    setRolloverSelected(rows.reduce((acc, _, i) => { acc[i] = false; return acc; }, {}));
     setRolloverEdits({});
     setRolloverUntrained(untrained);
     setShowRolloverModal(true);
@@ -2033,11 +2180,11 @@ const WorkoutTracker = () => {
   // Merge one or more exercises' entire history into another (relabel logs, recompute PRs, fold TMs & template).
   // fromNames may be a single name or an array; all are folded into toName in one pass.
   const mergeExercises = (fromNames, toName) => {
-    const cleanTarget = String(toName || '').trim();
+    const cleanTarget = normalizeExerciseName(toName);
     const sources = new Set(
       (Array.isArray(fromNames) ? fromNames : [fromNames])
-        .map(n => String(n || '').trim())
-        .filter(n => n && n !== cleanTarget)
+        .map((n) => normalizeExerciseName(n))
+        .filter((n) => n && n !== cleanTarget)
     );
     if (!cleanTarget || sources.size === 0) return;
     // Relabel logs (both exercise name and tmLink).
@@ -2047,39 +2194,19 @@ const WorkoutTracker = () => {
         ...log,
         exercises: (log.exercises || []).map(ex => {
           const renameName = sources.has(String(ex.name || '').trim());
-          const renameLink = sources.has(String(ex.tmLink || '').trim());
-          if (!renameName && !renameLink) return ex;
-          return {
-            ...ex,
-            ...(renameName ? { name: cleanTarget } : {}),
-            ...(renameLink ? { tmLink: cleanTarget } : {}),
-          };
+          const linkFields = ['tmLink', 'linkedTM'];
+          const linkHits = linkFields.filter((f) => sources.has(String(ex[f] || '').trim()));
+          if (!renameName && linkHits.length === 0) return ex;
+          const patch = { ...(renameName ? { name: cleanTarget } : {}) };
+          linkHits.forEach((f) => { patch[f] = cleanTarget; });
+          return { ...ex, ...patch };
         })
       };
     });
     setWorkoutLogs(newLogs);
     // Recompute PRs from the merged logs so nothing is lost or double-counted.
     setPersonalRecords(migrateHistoricalPRs(newLogs));
-    // Fold training maxes: keep the highest true1RM across the whole cluster.
-    setTrainingMaxes(prev => {
-      const updated = { ...prev };
-      let best = updated[cleanTarget] || null;
-      // The merged TM stays auto only if every entry was auto: one manual TM in the cluster means
-      // the user set this lift, so the winner's flag mustn't silently hand it to auto-raise.
-      let allAuto = !best || !!best.auto;
-      Object.keys(updated).forEach(k => {
-        if (!sources.has(k.trim())) return;
-        const from = updated[k];
-        if (from && !from.auto) allAuto = false;
-        if (from && (!best || Number(from.true1RM) > Number(best.true1RM || 0))) best = from;
-        delete updated[k];
-      });
-      if (best) {
-        const { auto: _auto, ...rest } = best;
-        updated[cleanTarget] = allAuto ? { ...rest, auto: true } : rest;
-      }
-      return updated;
-    });
+    setTrainingMaxes((prev) => mergeTrainingMaxMapKeys(prev, Array.from(sources), cleanTarget));
     relabelMetadataAndDrafts(sources, cleanTarget);
     if (selectedExerciseHistory && sources.has(String(selectedExerciseHistory).trim())) {
       setSelectedExerciseHistory(cleanTarget);
@@ -2499,6 +2626,10 @@ const WorkoutTracker = () => {
     if (import.meta.env.VITE_TEST_HOOKS !== '1' || typeof window === 'undefined') return;
     window.__wtTestHooks = {
       mergeExercises,
+      renameTrainingMax,
+      deleteTrainingMax,
+      startNewCycle,
+      buildCycleRolloverSuggestions: () => buildCycleRolloverSuggestions(currentBlock),
       loadDayIntoLogView,
       getTrainingMaxes: () => trainingMaxes,
       getWorkoutLogs: () => workoutLogs,
@@ -2522,7 +2653,7 @@ const WorkoutTracker = () => {
         setShowAuthModal(true);
       },
     };
-  }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, blocks, personalRecords, currentBlock, currentWeek, mergeExercises, loadDayIntoLogView]);
+  }, [trainingMaxes, workoutLogs, blockMetadata, sessionTimer, exercises, blocks, personalRecords, currentBlock, currentWeek, mergeExercises, loadDayIntoLogView, renameTrainingMax, deleteTrainingMax, startNewCycle, buildCycleRolloverSuggestions]);
 
   // Best available fill for a set's empty fields when it's marked complete: the previous set in
   // this exercise, then the template target/%TM, then the matching set from the last session.
@@ -2808,6 +2939,8 @@ const WorkoutTracker = () => {
                 setExRenameValue={setExRenameValue}
                 onRenameExercise={renameExercise}
                 onDeleteExercise={deleteExercise}
+                onRenameTrainingMax={renameTrainingMax}
+                onDeleteTrainingMax={deleteTrainingMax}
               />
             </Suspense>
           </ErrorBoundary>
@@ -3033,13 +3166,7 @@ const WorkoutTracker = () => {
           rolloverUntrained={rolloverUntrained}
           onSkip={() => startNewCycle([])}
           onApply={() => {
-            const rows = rolloverSuggestions.reduce((acc, r, idx) => {
-              if (!rolloverSelected[idx]) return acc;
-              const editedTM = parseFloat(rolloverEdits[idx]);
-              acc.push(editedTM > 0 ? { ...r, newTrue1RM: Math.round(editedTM * 100 / r.pct) } : r);
-              return acc;
-            }, []);
-            startNewCycle(rows);
+            startNewCycle(applyCycleRolloverRows(rolloverSuggestions, rolloverSelected, rolloverEdits));
           }}
         />
       )}
@@ -3060,7 +3187,7 @@ const WorkoutTracker = () => {
           getAllExerciseNames={getAllExerciseNames}
           personalRecords={personalRecords}
           onSave={() => {
-            saveTrainingMax(tmModalExercise.trim(), tmModalTrueRM, tmModalPercent);
+            saveTrainingMax(normalizeExerciseName(tmModalExercise), tmModalTrueRM, tmModalPercent);
             setShowTMModal(false);
           }}
           onClose={() => setShowTMModal(false)}
